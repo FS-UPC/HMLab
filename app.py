@@ -9,6 +9,8 @@ Module structure:
     utils.py            ← shared helpers (XRF CSV reader, Mode 1 parsers, models)
     mode2.py            ← Mode 2 workbook parser/reader
     units.py            ← IUPAC molar masses + Mass/Mol/Charge conversion
+                          (+ user-defined effective charges)
+    uncertainty.py      ← standard errors, AIC/AICc/BIC, bootstrap CIs, ratios
     indicators.py       ← competitiveness indicators (Levels 1–3, cross-axis)
     plots.py            ← grouped Mono/Bi/Tri comparison plots
     indicator_plots.py  ← competitiveness figures
@@ -34,7 +36,16 @@ from tabs.isotherms     import render as render_isotherms
 from tabs.indicators    import render as render_indicators
 from tabs.download      import render as render_download
 from tabs.help          import render as render_help
-from utils import folder_picker
+from utils import folder_picker, parse_hmlab_filename
+from mode2 import parse_mode2_filename
+from units import (
+    EFFECTIVE_CHARGE_KEY,
+    molar_mass,
+    nominal_charge,
+    set_effective_charges,
+)
+from uncertainty import DEFAULT_CI_LEVEL, DEFAULT_N_BOOT, DEFAULT_SEED
+from version import HMLAB_VERSION
 
 # ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -44,6 +55,7 @@ st.set_page_config(
 )
 
 st.title("🔬 HMLab - Heavy-Metal Adsorption Analysis")
+st.caption(f"HMLab v{HMLAB_VERSION}")
 
 
 # ── ZIP helper ─────────────────────────────────────────────────────────────────
@@ -174,6 +186,104 @@ with st.sidebar:
             # don't crash, and inform the user.
             EXPERIMENT_DIR = DEFAULT_DATA_FOLDER
             st.info("Upload a ZIP file to load your experiment data.")
+
+
+# ── Uncertainty & model-selection settings ────────────────────────────────────
+
+def _metals_in_folder(folder: str) -> list[str]:
+    """Metal symbols encoded in the Mode 1 / Mode 2 filenames of *folder*."""
+    if not folder or not os.path.isdir(folder):
+        return []
+    found: set[str] = set()
+    for f in os.listdir(folder):
+        if not f.lower().endswith(_DATA_EXT):
+            continue
+        meta = parse_hmlab_filename(f) if f.lower().endswith(".csv") \
+            else parse_mode2_filename(f)
+        if meta:
+            found.update(m["code"] for m in meta.get("metals", []))
+    return sorted(found)
+
+
+with st.sidebar:
+    st.divider()
+    with st.expander("📏 Uncertainty & model selection", expanded=False):
+        st.caption(
+            "Standard errors (fit covariance), AIC, AICc and BIC are always "
+            "reported. When replicates are present, HMLab also bootstraps "
+            "the replicates of every point to obtain confidence intervals "
+            "for the PFO, PSO, Langmuir and Freundlich parameters and for "
+            "the ratios between series."
+        )
+        _boot_on = st.checkbox("Bootstrap confidence intervals", value=True,
+                               key="unc_boot_on")
+        _n_boot = st.number_input("Bootstrap resamples", min_value=100,
+                                  max_value=20000, value=DEFAULT_N_BOOT,
+                                  step=100, key="unc_n_boot",
+                                  disabled=not _boot_on)
+        _seed = st.number_input("Random seed", min_value=0, max_value=2**31 - 1,
+                                value=DEFAULT_SEED, step=1, key="unc_seed",
+                                disabled=not _boot_on)
+        _lvl = st.select_slider("Confidence level (%)",
+                                options=[68.0, 90.0, 95.0, 99.0],
+                                value=DEFAULT_CI_LEVEL, key="unc_level",
+                                disabled=not _boot_on)
+        st.session_state["unc_settings"] = {
+            "bootstrap": bool(_boot_on), "n_boot": int(_n_boot),
+            "seed": int(_seed), "level": float(_lvl),
+        }
+
+    # ── Effective ionic charges for the charge-equivalent basis ────────────
+    with st.expander("⚛️ Effective ionic charges (Charge basis)", expanded=False):
+        st.caption(
+            "The Charge basis uses q·|z|/M with the nominal charge of the "
+            "free ion. If speciation (hydrolysis, ion pairing) lowers the "
+            "mean charge of the adsorbing species, enter the effective "
+            "|z| here; it is used by every charge-basis table, figure and "
+            "export, and is stated in the report."
+        )
+        _metals = _metals_in_folder(EXPERIMENT_DIR)
+        _current = st.session_state.get(EFFECTIVE_CHARGE_KEY, {})
+        _rows = []
+        for _m in _metals:
+            _z0 = nominal_charge(_m)
+            _rows.append({
+                "Symbol": _m,
+                "Nominal |z|": None if _z0 is None else float(abs(_z0)),
+                "Effective |z|": _current.get(_m.lower(),
+                                              None if _z0 is None else float(abs(_z0))),
+            })
+        for _sym, _val in _current.items():
+            if _sym not in {m.lower() for m in _metals}:
+                _rows.append({"Symbol": _sym.capitalize(),
+                              "Nominal |z|": None, "Effective |z|": _val})
+        import pandas as _pd
+        _df = _pd.DataFrame(_rows, columns=["Symbol", "Nominal |z|", "Effective |z|"])
+        _edited = st.data_editor(
+            _df, num_rows="dynamic", hide_index=True, width="stretch",
+            disabled=["Nominal |z|"],
+            column_config={
+                "Effective |z|": st.column_config.NumberColumn(
+                    min_value=0.01, max_value=10.0, step=0.01, format="%.3f"),
+            },
+            key="z_eff_editor_" + "_".join(_metals),
+        )
+        _overrides = {}
+        for _r in _edited.to_dict("records"):
+            _sym = str(_r.get("Symbol") or "").strip()
+            _val = _r.get("Effective |z|")
+            if _sym and _val is not None and _val == _val:
+                if molar_mass(_sym) is None:
+                    st.warning(f"Unknown symbol `{_sym}` — ignored.")
+                    continue
+                _overrides[_sym] = _val
+        set_effective_charges(_overrides)
+        _active = st.session_state.get(EFFECTIVE_CHARGE_KEY, {})
+        if _active:
+            st.info("Active effective charges: " + ", ".join(
+                f"{k.capitalize()} = {v:g}" for k, v in sorted(_active.items())))
+
+    st.caption(f"HMLab v{HMLAB_VERSION}")
 
 
 # ── Tabs ───────────────────────────────────────────────────────────────────────

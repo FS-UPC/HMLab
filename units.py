@@ -85,10 +85,84 @@ def molar_mass(symbol: str) -> float | None:
     return entry["M"] if entry else None
 
 
-def ionic_charge(symbol: str) -> int | None:
-    """Signed ionic charge z of the assumed aqueous species, or None."""
+def nominal_charge(symbol: str) -> int | None:
+    """Signed nominal ionic charge z from the IUPAC lookup table, or None."""
     entry = _mass_index().get(str(symbol).strip().lower())
     return entry["z"] if entry else None
+
+
+# ── User-defined effective charges ─────────────────────────────────────────────
+#
+# The charge-equivalent basis multiplies the molar quantities by |z|.  The
+# nominal z of the lookup table assumes the free aquo ion; when hydrolysis or
+# ion pairing lowers the mean charge of the adsorbing species (e.g. Cr(III)
+# above pH ≈ 4, where CrOH²⁺ and Cr(OH)₂⁺ dominate), the user can replace the
+# nominal |z| by an effective charge z_eff obtained from a speciation
+# calculation.  The override applies to every charge-basis quantity (tables,
+# figures, exports and the Level-1 charge fractions).
+#
+# Inside the Streamlit app the overrides live in the session state, so two
+# users of a shared deployment never see each other's values; outside the app
+# (scripts, tests) a module-level dictionary is used instead.
+
+EFFECTIVE_CHARGE_KEY = "effective_charges"
+_LOCAL_EFFECTIVE_CHARGES: dict[str, float] = {}
+
+
+def _in_streamlit() -> bool:
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        return get_script_run_ctx() is not None
+    except Exception:
+        return False
+
+
+def effective_charges() -> dict[str, float]:
+    """Active effective-charge overrides, {symbol (lower case): |z_eff|}."""
+    if _in_streamlit():
+        return dict(st.session_state.get(EFFECTIVE_CHARGE_KEY, {}))
+    return dict(_LOCAL_EFFECTIVE_CHARGES)
+
+
+def set_effective_charges(overrides: dict) -> None:
+    """
+    Replace the effective-charge overrides by *overrides* ({symbol: z_eff}).
+    Entries equal to the nominal |z|, non-positive or not finite are dropped.
+    """
+    clean: dict[str, float] = {}
+    for sym, val in (overrides or {}).items():
+        try:
+            v = abs(float(val))
+        except (TypeError, ValueError):
+            continue
+        if not (v > 0) or v != v:          # rejects 0, negatives→abs, NaN
+            continue
+        z0 = nominal_charge(sym)
+        if z0 is not None and abs(v - abs(z0)) < 1e-12:
+            continue
+        clean[str(sym).strip().lower()] = v
+    if _in_streamlit():
+        st.session_state[EFFECTIVE_CHARGE_KEY] = clean
+    else:
+        _LOCAL_EFFECTIVE_CHARGES.clear()
+        _LOCAL_EFFECTIVE_CHARGES.update(clean)
+
+
+def ionic_charge(symbol: str) -> float | None:
+    """
+    Ionic charge used for the charge-equivalent basis: the user-defined
+    effective charge |z_eff| when one is set for *symbol*, otherwise the
+    signed nominal charge of the lookup table (None if unknown).
+    """
+    eff = effective_charges().get(str(symbol).strip().lower())
+    if eff is not None:
+        return eff
+    return nominal_charge(symbol)
+
+
+def charge_is_effective(symbol: str) -> bool:
+    """True when a user-defined effective charge is active for *symbol*."""
+    return str(symbol).strip().lower() in effective_charges()
 
 
 def assumed_species(symbol: str) -> str:

@@ -17,6 +17,12 @@ Units: everything is computed once on the mass basis (mg/L, mg/g).  The Base
 selector (Mass / Mol / Charge) is a presentation lens — q and Cₜ are scaled by
 1/M (mol) or |z|/M (charge), k₁ is basis-invariant and k₂ scales inversely,
 which is exactly equivalent to re-fitting in the chosen basis.
+
+Uncertainty (v1.1): Cₜ std and q std are the standard deviations *between
+replicates*; the mean instrument SD of the replicate files is kept apart as
+"Cₜ std instr".  Every fit reports parameter standard errors (fit covariance)
+and AIC/AICc/BIC; with replicates, the PFO/PSO parameters also get bootstrap
+confidence intervals, which are propagated to ratios between series.
 """
 
 import os
@@ -50,6 +56,14 @@ from units import (
 from indicators import solution_type
 from mode2 import list_mode2_files, read_mode2_file
 from plots import render_grouped_comparison
+from uncertainty import (
+    fit_model,
+    linear_fit,
+    replicate_groups,
+    transform_se,
+)
+from uncertainty_ui import display_uncertainty, fmt, ic_line, run_bootstrap, settings
+from exports import model_selection_table, ratio_table
 
 # ── Colour palette ─────────────────────────────────────────────────────────────
 
@@ -250,7 +264,7 @@ def render(kinetics_dir: str) -> None:
                 "t (min)":         meta["t"],
                 "R":               meta["R"],
                 "Cₜ (mg/L)":      round(Ct, 4),
-                "Cₜ std (mg/L)":  round(Ct_std, 4),
+                "Cₜ std instr (mg/L)": round(Ct_std, 4),
                 "%R":             round((N_metal - Ct) / N_metal * 100, 4) if N_metal > 1e-12 else None,
                 "q(t) (mg/g)":    round(q_t, 6),
             })
@@ -276,7 +290,7 @@ def render(kinetics_dir: str) -> None:
                 "t (min)":         p["x"],
                 "R":               p["rep"],
                 "Cₜ (mg/L)":      round(p["C"], 4),
-                "Cₜ std (mg/L)":  round(p["C_std"], 4),
+                "Cₜ std instr (mg/L)": round(p["C_std"], 4),
                 "%R":             round((p["C0"] - p["C"]) / p["C0"] * 100, 4) if p["C0"] > 1e-12 else None,
                 "q(t) (mg/g)":    round(q_t, 6),
             })
@@ -346,7 +360,11 @@ def render(kinetics_dir: str) -> None:
                 "q std":           ("q(t) (mg/g)",   "std"),
                 "Reps":            ("q(t) (mg/g)",   "count"),
                 "Cₜ (mg/L)":      ("Cₜ (mg/L)",     "mean"),
-                "Cₜ std (mg/L)":  ("Cₜ std (mg/L)", "mean"),
+                # Between-replicate SD (ddof = 1), the same quantity as q std
+                # and as Cₑ std in the isotherms; NaN for a single replicate.
+                "Cₜ std (mg/L)":  ("Cₜ (mg/L)",     "std"),
+                # Mean instrument SD of the replicate files (XRF readings)
+                "Cₜ std instr (mg/L)": ("Cₜ std instr (mg/L)", "mean"),
                 "%R":             ("%R",             "mean"),
                 "%R std":         ("%R",             "std"),
             }
@@ -365,10 +383,15 @@ def render(kinetics_dir: str) -> None:
             ["System", "Solution", "Metal", "N (mg/L)", "AdsCode", "AdsConc (g/L)"] +
             (["Parity"] if use_parity else []) +
             ["t (min)", "Reps", "Cₜ (mg/L)", "Cₜ std (mg/L)",
-             "%R", "%R std", "q (mg/g)", "q std"]
+             "Cₜ std instr (mg/L)", "%R", "%R std", "q (mg/g)", "q std"]
         )
         st.dataframe(avg_df.round(5), width='stretch',
                      column_order=col_order)
+        st.caption(
+            "Cₜ std and q std: standard deviation between replicates "
+            "(n − 1); empty for a single replicate. Cₜ std instr: mean "
+            "instrument SD of the replicate files (repeated XRF readings)."
+        )
 
     # ── Series keys ────────────────────────────────────────────────────────────
     key_cols = (
@@ -425,6 +448,25 @@ def render(kinetics_dir: str) -> None:
 
         sub   = avg_df[mask].sort_values("t (min)")
         t_arr = sub["t (min)"].values.astype(float)
+
+        # Replicates of every point, for the bootstrap
+        rmask = (
+            (raw_df["System"]        == system) &
+            (raw_df["Metal"]         == metal) &
+            (raw_df["N (mg/L)"]      == N_val) &
+            (raw_df["AdsCode"]       == ads)   &
+            (raw_df["AdsConc (g/L)"] == adsc)
+        )
+        if use_parity:
+            rmask &= (raw_df["Parity"] == parity)
+        if multi_ph:
+            rmask &= (raw_df["pH"] == ph_val)
+        raw_sub = raw_df[rmask]
+        rep_groups = replicate_groups(
+            [[t] for t in t_arr],
+            [raw_sub.loc[raw_sub["t (min)"] == t, "q(t) (mg/g)"].values.astype(float)
+             for t in t_arr],
+        )
         q_mg  = sub["q (mg/g)"].values.astype(float)
         q_std_mg = sub["q std"].fillna(0).values.astype(float)
         Ct_mg = sub["Cₜ (mg/L)"].values.astype(float)
@@ -453,14 +495,23 @@ def render(kinetics_dir: str) -> None:
         # instead would be algebraically equivalent but not numerically so:
         # an ill-conditioned series can land on a different local optimum.
         qe_guess = max(q_mg.max() * 1.1, 1e-6) if len(q_mg) else 1.0
-        popt1_mg, r2_1, mae1_mg = fit_kinetic(
-            model_first_order, t_arr, q_mg,
-            p0=[qe_guess, 0.01], bounds=([0, 0], [np.inf, np.inf]),
-        )
-        popt2_mg, r2_2, mae2_mg = fit_kinetic(
-            model_second_order, t_arr, q_mg,
-            p0=[qe_guess, 0.001], bounds=([0, 0], [np.inf, np.inf]),
-        )
+        fit1 = fit_model(model_first_order, t_arr, q_mg,
+                         p0=[qe_guess, 0.01], bounds=([0, 0], [np.inf, np.inf]))
+        fit2 = fit_model(model_second_order, t_arr, q_mg,
+                         p0=[qe_guess, 0.001], bounds=([0, 0], [np.inf, np.inf]))
+        key_base = f"kin|{label}"
+        for _name, _fit in (("PFO", fit1), ("PSO", fit2)):
+            if _fit is not None:
+                _b = run_bootstrap(_name, rep_groups, _fit["popt"],
+                                   f"{key_base}|{_name}")
+                _fit["boot"] = None if _b is None else _b["boot"]
+                _fit["boot_fail"] = 0 if _b is None else _b["n_fail"]
+        popt1_mg, r2_1, mae1_mg = ((fit1["popt"], fit1["r2"], fit1["mae"])
+                                   if fit1 else (None, None, None))
+        popt2_mg, r2_2, mae2_mg = ((fit2["popt"], fit2["r2"], fit2["mae"])
+                                   if fit2 else (None, None, None))
+        unc1 = display_uncertainty("PFO", fit1, sc)
+        unc2 = display_uncertainty("PSO", fit2, sc)
 
         # qₑ scales with the basis, k₁ is invariant, k₂ scales inversely.
         # R² is scale-free; MAE carries the capacity unit.
@@ -535,26 +586,44 @@ def render(kinetics_dir: str) -> None:
         # per-series parameter panel
         with st.expander(f"📊  Series: **{label}**", expanded=True):
             pc1, pc2 = st.columns(2)
+            def _ci(unc, i):
+                c = unc.get("ci")
+                return None if c is None else (c[0][i], c[1][i])
             with pc1:
                 st.markdown("**Pseudo-1st-order:**")
                 if popt1 is not None:
                     qe1, k1 = popt1
-                    st.markdown(f"- qₑ = **{qe1:.5f}** {q_unit}")
-                    st.markdown(f"- k₁ = **{k1:.6f}** min⁻¹")
+                    st.markdown(f"- qₑ = {fmt(qe1, unc1['se'][0], _ci(unc1, 0), 5, q_unit)}")
+                    st.markdown(f"- k₁ = {fmt(k1, unc1['se'][1], _ci(unc1, 1), 6, 'min⁻¹')}")
                     st.markdown(f"- R² = **{r2_1:.5f}**")
                     st.markdown(f"- MAE = **{mae1:.5f}** {q_unit}")
+                    st.markdown(f"- {ic_line(fit1)}")
                 else:
                     st.warning("Fit did not converge.")
             with pc2:
                 st.markdown("**Pseudo-2nd-order:**")
                 if popt2 is not None:
                     qe2, k2 = popt2
-                    st.markdown(f"- qₑ = **{qe2:.5f}** {q_unit}")
-                    st.markdown(f"- k₂ = **{k2:.6f}** {k2_unit(series_basis)}")
+                    st.markdown(f"- qₑ = {fmt(qe2, unc2['se'][0], _ci(unc2, 0), 5, q_unit)}")
+                    st.markdown(f"- k₂ = {fmt(k2, unc2['se'][1], _ci(unc2, 1), 6, k2_unit(series_basis))}")
                     st.markdown(f"- R² = **{r2_2:.5f}**")
                     st.markdown(f"- MAE = **{mae2:.5f}** {q_unit}")
+                    st.markdown(f"- {ic_line(fit2)}")
                 else:
                     st.warning("Fit did not converge.")
+            _nrep = [len(g) for g in rep_groups]
+            if max(_nrep, default=0) >= 2:
+                _cfg = settings()
+                st.caption(
+                    f"± = standard error from the fit covariance"
+                    + (f"; CI = percentile bootstrap of the replicates "
+                       f"({_cfg['n_boot']} resamples, seed {_cfg['seed']})"
+                       if _cfg.get("bootstrap") else "")
+                    + f". Replicates per point: {min(_nrep)}–{max(_nrep)}."
+                )
+            else:
+                st.caption("± = standard error from the fit covariance. "
+                           "Single replicate per point: no bootstrap interval.")
 
         # Values at the most stable point (longest contact time) — the reference
         # the competitiveness indicators use for kinetics.
@@ -568,19 +637,33 @@ def render(kinetics_dir: str) -> None:
                "basis": series_basis, "q_unit": q_unit, "c_unit": c_unit,
                "t": t_arr, "q": q_arr,
                "q_mg": q_mg, "Ct_mg": Ct_mg, "q_std_mg": q_std_mg,
+               "n_reps": [len(g) for g in rep_groups],
                "q_last_mg": q_last_mg, "Ct_last_mg": Ct_last_mg,
                "t_last": float(t_arr[-1]) if len(t_arr) else None}
         if popt1 is not None:
             qe1, k1 = popt1
             res["1st"] = {"qe": qe1, "k1": k1, "r2": r2_1, "mae": mae1,
                           "qe_mg": float(popt1_mg[0]),
-                          "mae_mg": mae1_mg}
+                          "mae_mg": mae1_mg,
+                          # v1.1 — uncertainty and model selection (mass basis)
+                          "popt_mg": np.asarray(popt1_mg, float),
+                          "pcov_mg": fit1["pcov"], "se_mg": fit1["se"],
+                          "boot_mg": fit1.get("boot"),
+                          "boot_fail": fit1.get("boot_fail", 0),
+                          "n_pts": fit1["n"], "k": fit1["k"], "AIC": fit1["AIC"],
+                          "AICc": fit1["AICc"], "BIC": fit1["BIC"]}
         if popt2 is not None:
             qe2, k2 = popt2
             res["2nd"] = {"qe": qe2, "k2": k2, "r2": r2_2, "mae": mae2,
                           "qe_mg": float(popt2_mg[0]),
                           "k2_mg": float(popt2_mg[1]),
-                          "mae_mg": mae2_mg}
+                          "mae_mg": mae2_mg,
+                          "popt_mg": np.asarray(popt2_mg, float),
+                          "pcov_mg": fit2["pcov"], "se_mg": fit2["se"],
+                          "boot_mg": fit2.get("boot"),
+                          "boot_fail": fit2.get("boot_fail", 0),
+                          "n_pts": fit2["n"], "k": fit2["k"], "AIC": fit2["AIC"],
+                          "AICc": fit2["AICc"], "BIC": fit2["BIC"]}
         all_series_results.append(res)
 
     # ── Combined plots ─────────────────────────────────────────────────────────
@@ -619,6 +702,23 @@ def render(kinetics_dir: str) -> None:
             key_prefix="kin",
         )
 
+    # ── Ratios between series, with bootstrap propagation (v1.1) ─────────────
+    _ratios = ratio_table(all_series_results, "kinetics", basis,
+                          settings().get("level", 95.0))
+    if not _ratios.empty:
+        st.divider()
+        st.subheader("🔗 Ratios between series — bootstrap propagation")
+        st.caption(
+            "Capacity ratios between metals (mono-element series, or metals "
+            "of the same mixture) and between a mixture and the mono-element "
+            "reference of the same metal (R_q). The interval and "
+            "P(ratio > 1) come from the bootstrap distributions of the two "
+            "series; ratios between different metals depend on the basis "
+            f"selected above ({cap_unit(basis)}), ratios of the same metal do "
+            "not."
+        )
+        st.dataframe(_ratios.round(5), width='stretch', hide_index=True)
+
 
     # ══════════════════════════════════════════════════════════════════════════
     # Extra kinetic models — user-selectable
@@ -640,24 +740,23 @@ def render(kinetics_dir: str) -> None:
     def _avrami(t, qe, kAV, nAV):
         return qe * (1.0 - np.exp(-np.maximum(kAV * np.asarray(t, float), 0.0) ** nAV))
 
+    _last_fit = {}          # statistics of the most recent optional fit
+
     def _fit_extra_kin(fn, t, q, p0, bounds):
-        from scipy.optimize import curve_fit
-        from sklearn.metrics import r2_score, mean_absolute_error as _mae
-        try:
-            popt, _ = curve_fit(fn, t, q, p0=p0, bounds=bounds, maxfev=30_000)
-            pred = fn(t, *popt)
-            return popt, float(r2_score(q, pred)), float(_mae(q, pred))
-        except Exception:
+        """Fit an optional model; SEs and AIC/AICc/BIC go to _last_fit."""
+        _last_fit.clear()
+        fit = fit_model(fn, t, q, p0=p0, bounds=bounds, maxfev=30_000)
+        if fit is None:
             return None, float("nan"), float("nan")
+        _last_fit.update(fit)
+        return fit["popt"], fit["r2"], fit["mae"]
 
     def _ipd_linear(t_arr, q_arr):
-        from sklearn.linear_model import LinearRegression
-        from sklearn.metrics import r2_score, mean_absolute_error as _mae
-        X = np.sqrt(t_arr).reshape(-1, 1)
-        reg = LinearRegression().fit(X, q_arr)
-        pred = reg.predict(X)
-        return (float(reg.coef_[0]), float(reg.intercept_),
-                float(r2_score(q_arr, pred)), float(_mae(q_arr, pred)))
+        _last_fit.clear()
+        fit = linear_fit(np.sqrt(t_arr), q_arr)
+        _last_fit.update(fit)
+        return (float(fit["popt"][0]), float(fit["popt"][1]),
+                fit["r2"], fit["mae"])
 
     def _fit_segmented_ipd(t_arr, q_arr):
         from sklearn.linear_model import LinearRegression
@@ -680,12 +779,26 @@ def render(kinetics_dir: str) -> None:
             return None
         sp, k1, c1, k2, c2 = best
         pred_all = np.concatenate([k1 * sqt[:sp] + c1, k2 * sqt[sp:] + c2])
+        # four regression coefficients + the breakpoint
+        from uncertainty import goodness_of_fit as _gof
+        _last_fit.clear()
+        _last_fit.update(_gof(q_arr, pred_all, 5))
         return {
             "k1": k1, "C1": c1, "k2": k2, "C2": c2,
             "t1": float(t_arr[sp]),
             "r2":  float(r2_score(q_arr, pred_all)),
             "mae": float(_mae(q_arr, pred_all)),
         }
+
+    # Parameters actually fitted by each optional model (derived ones such as
+    # the nth-order initial rate h, or the segmented-IPD breakpoint, have no
+    # covariance-based SE).
+    _FITTED_KIN_PARAMS = {
+        "Pseudo-nth-order":              ("qe", "kn", "n"),
+        "Elovich":                       ("alpha", "beta"),
+        "Avrami fraccionary":            ("qe", "kAV", "nAV"),
+        "IntraParticle Diffusion (IPD)": ("kid", "C"),
+    }
 
     _EXTRA_KIN_MODELS = {
         "Pseudo-nth-order": {
@@ -964,6 +1077,28 @@ def render(kinetics_dir: str) -> None:
                             _rec["params"] = _rec["params_mg"] = {}
                             _rec["r2"] = _rec["mae"] = _rec["mae_mg"] = float("nan")
 
+                    # v1.1 — SEs and information criteria of the optional fit
+                    if _rec.get("params_mg"):
+                        _rec["n_pts"] = _last_fit.get("n")
+                        for _key in ("k", "AIC", "AICc", "BIC"):
+                            _rec[_key] = _last_fit.get(_key)
+                        _names = _FITTED_KIN_PARAMS.get(_mn, ())
+                        _se = _last_fit.get("se")
+                        _se_txt = ""
+                        if _se is not None and len(_names) == len(_se):
+                            _rec["se_mg"] = dict(zip(_names, map(float, _se)))
+
+                            def _tr(v, _m=_mn, _nm=_names, _f=_sc):
+                                d, _ = scale_kinetic_params(_m, dict(zip(_nm, v)), _f)
+                                return [d[k] for k in _nm]
+                            _se_disp = transform_se(
+                                _tr, [_rec["params_mg"][k] for k in _names],
+                                _last_fit["pcov"])
+                            _rec["se"] = dict(zip(_names, map(float, _se_disp)))
+                            _se_txt = "SE: " + " | ".join(
+                                f"{k} ± {v:.4g}" for k, v in _rec["se"].items()) + " — "
+                        st.caption(_se_txt + ic_line(_last_fit).replace("**", ""))
+
                     extra_kin_results.append(_rec)
 
                 if _has_non_ipd and len(_tarr):
@@ -981,6 +1116,23 @@ def render(kinetics_dir: str) -> None:
                     )
                     st.plotly_chart(_fig_ipd, width='stretch')
 
+    # ── Model selection — AIC / AICc / BIC (v1.1) ──────────────────────────────
+    model_sel = model_selection_table(all_series_results, extra_kin_results,
+                                      "kinetics")
+    if not model_sel.empty:
+        st.divider()
+        st.subheader("📐 Model selection — AICc and BIC")
+        st.caption(
+            "R² and MAE never penalise extra parameters. AICc (small-sample "
+            "Akaike criterion) and BIC do: the lowest value identifies the "
+            "preferred model, Δ < 2 means no meaningful difference, Δ > 10 "
+            "essentially no support. w is the Akaike weight. Criteria are "
+            "computed from the mass-basis fit with K = parameters + 1 (error "
+            "variance); differences between models are basis-invariant. "
+            "Optional models are included once selected above."
+        )
+        st.dataframe(model_sel.round(4), width='stretch', hide_index=True)
+
     # ── Persist for Download tab ───────────────────────────────────────────────
     lin1_rows, lin2_rows = [], []
     for s in all_series_results:
@@ -996,7 +1148,8 @@ def render(kinetics_dir: str) -> None:
                 lin1_rows.append({"Series": lbl, "t_min": ti, "ln_qe_minus_q": np.log(safe)})
 
     qt_cols = ["System", "Solution", "Metal", "N (mg/L)", "AdsCode", "AdsConc (g/L)",
-               "t (min)", "Cₜ (mg/L)", "Cₜ std (mg/L)", "%R", "%R std", "q (mg/g)", "q std"]
+               "t (min)", "Reps", "Cₜ (mg/L)", "Cₜ std (mg/L)", "Cₜ std instr (mg/L)",
+               "%R", "%R std", "q (mg/g)", "q std"]
     st.session_state["kin_results"] = {
         "use_parity": use_parity,
         "files":     [e["name"] for e in kin_entries] +
@@ -1011,4 +1164,6 @@ def render(kinetics_dir: str) -> None:
         "csv_lin1":  pd.DataFrame(lin1_rows),
         "csv_lin2":  pd.DataFrame(lin2_rows),
         "extra_models": extra_kin_results,
+        "model_selection": model_sel,
+        "unc_settings": dict(settings()),
     }

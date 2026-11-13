@@ -395,6 +395,77 @@ def _render_base_section() -> None:
         "that element and keeps its series on the mass basis rather than "
         "producing a wrong number."
     )
+    st.markdown(
+        "**Limits of the Charge basis and effective charges (v1.1).** The "
+        "three bases are accounting frames, not binding models. The Charge "
+        "basis assumes stoichiometric ion exchange (one charge equivalent "
+        "per site equivalent) with the nominal charge of the free ion; it "
+        "ignores inner-sphere complexation with fewer than |z| surface "
+        "ligands, hydrolysis and ion pairing (e.g. Cr³⁺ above pH ≈ 4 is "
+        "present largely as CrOH²⁺ / Cr(OH)₂⁺), hydration differences and "
+        "ion-specific affinity. All competitiveness *ratios* are "
+        "dimensionless and basis-invariant, so only the Level-1 adsorbed "
+        "fractions depend on the basis; affinity is quantified separately "
+        "by K_L and R_K. When a speciation calculation gives a lower mean "
+        "charge, enter it in the sidebar panel **⚛️ Effective ionic charges "
+        "(Charge basis)**: the effective |z| replaces the nominal one in "
+        "every charge-basis table, figure and export, and the report states "
+        "which values were used."
+    )
+    _render_uncertainty_section()
+
+
+# ── Uncertainty and model selection (v1.1) ─────────────────────────────────────
+
+def _render_uncertainty_section() -> None:
+    st.markdown("### 📏 Uncertainty and model selection")
+    st.markdown(
+        "**Replicate statistics.** Replicates (same series, same contact "
+        "time or initial concentration) are averaged before fitting. For "
+        "every point HMLab reports the mean and the standard deviation "
+        "*between replicates* (n − 1) of Cₜ/Cₑ, q and %R; the mean "
+        "instrument SD of the replicate files (repeated XRF readings of one "
+        "aliquot, or the `_std` column of a Mode 2 workbook) is shown "
+        "separately as *Cₜ std instr* / *Ce_std_instr*. With a single "
+        "replicate the between-replicate SD is left empty rather than "
+        "replaced by the instrument SD.\n\n"
+        "**Standard errors.** Every fitted parameter is reported with its "
+        "standard error, the square root of the diagonal of the covariance "
+        "matrix of the nonlinear least-squares fit (scaled by the residual "
+        "variance). On the molar and charge bases the SEs are reprojected "
+        "with the same rules as the parameters (delta method for K_F).\n\n"
+        "**Bootstrap confidence intervals.** When at least one point has two "
+        "or more replicates, HMLab resamples the replicates of every point "
+        "with replacement, refits the model to the resampled means and "
+        "reports the percentile interval of the refitted parameters "
+        "(default: 2000 resamples, seed 42, 95 %; change them in the sidebar "
+        "panel **📏 Uncertainty & model selection**). For isotherms each "
+        "replicate keeps its own (Cₑ, qₑ) pair. This is done for the PFO, "
+        "PSO, Langmuir and Freundlich models; optional models get SEs. "
+        "The bootstrap distributions are propagated to **ratios between "
+        "series** — two metals measured alone, two metals of the same "
+        "mixture, or a metal in a mixture over its mono-element reference "
+        "(R_q, R_K) — reported with their interval and P(ratio > 1). "
+        "The intervals describe the replicate scatter actually supplied; "
+        "they do not include systematic errors (calibration, dose)."
+    )
+    st.markdown("**Information criteria** (least squares, Gaussian errors, "
+                "K = number of parameters + 1 for the error variance):")
+    st.latex(r"\mathrm{AIC}=n\ln\frac{\mathrm{RSS}}{n}+2K,\qquad "
+             r"\mathrm{AICc}=\mathrm{AIC}+\frac{2K(K+1)}{n-K-1},\qquad "
+             r"\mathrm{BIC}=n\ln\frac{\mathrm{RSS}}{n}+K\ln n")
+    st.markdown(
+        "R² and MAE always improve when parameters are added; AICc "
+        "(Hurvich & Tsai, 1989) and BIC (Schwarz, 1978) penalise them, BIC "
+        "more strongly as n grows. The *Model selection* table of the "
+        "Kinetics and Isotherms tabs ranks every fitted model of a series "
+        "(PFO/PSO or Langmuir/Freundlich plus any optional model selected) "
+        "by ΔAICc, Akaike weight w and ΔBIC: Δ < 2 means no meaningful "
+        "difference, Δ > 10 essentially no support. Only models fitted to "
+        "the same points are compared (e.g. Halsey, restricted to "
+        "Cₑ < 1 mg/L, is not ranked). The criteria are computed from the "
+        "mass-basis fit; their differences are basis-invariant."
+    )
 
 
 # ── IUPAC molar-mass lookup table ──────────────────────────────────────────────

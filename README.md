@@ -12,7 +12,12 @@ experimental metadata from the filenames, computes adsorption capacities by
 mass balance, fits kinetic and equilibrium isotherm models by nonlinear least
 squares, reports every quantity on three reporting bases (mass, molar and
 charge-equivalent), and derives a three-level set of competitiveness
-indicators for multi-element datasets.
+indicators for multi-element datasets. Since v1.1 every fitted parameter
+comes with its standard error, models are compared with AIC/AICc/BIC, and,
+when replicates are present, bootstrap confidence intervals are propagated to
+the ratios between metals.
+
+Current version: **v1.1** (see [Changes in v1.1](#changes-in-v11)).
 
 ## Installation and use
 
@@ -51,11 +56,21 @@ Mode 2 workbook layout are documented in the app's **Help** tab.
 
 ### Example datasets
 
-- `tests/` — experimental XRF reports (mono-element Cu and Pb kinetic and
-  isotherm series, and a binary Pb+Cu series), Mode 1.
-- `hmlabfiles/` — simulated Pb/Cu/Cr and Pb/Cd/Cu benchmark suites in Mode 1
-  and Mode 2 (three mono-element, three binary and one ternary series each,
-  for both kinetics and isotherms).
+All example datasets are in `hmlabfiles/`:
+
+- `HIB_CuPb_hybrid_MODE2/` (and the same four workbooks zipped in
+  `HIB_CuPb_hybrid_MODE2.zip`) — the **hybrid Cu/Pb dataset** of Section 3.1
+  of the SoftwareX article, Mode 2: mono-element Cu and Pb kinetic series
+  (C₀ = 250 mg/L, 0–240 min) and isotherm series (C₀ = 10–350 mg/L) on the
+  HIB resin at 6.6 g/L, three replicates per point. Replicate R1 is the
+  measured value (UESC) where available; R2/R3 are simulated replicates
+  (CV 5–10 %), as recorded in each workbook's metadata and *ORIGEM_DADOS*
+  sheet.
+- `Ads PbCuCr Modo2.zip`, `Ads _PbCuCr-Modo1.zip` — the **simulated Pb/Cu/Cr
+  benchmark** of Section 3.2 (three mono-element, three binary and one ternary
+  series, kinetics and isotherms; Mode 2 and Mode 1 give identical results).
+- `SK/SI … PbCdCu-MODO2.zip`, `Ads Tri-bi-mono PbCdCu-MODO1.zip` — a second
+  simulated benchmark (Pb/Cd/Cu).
 
 ## Reporting bases — the "Base" selector
 
@@ -83,6 +98,30 @@ its segmented extension. **Isotherms** — up to seven models: Langmuir,
 Freundlich, Sips, Tóth, Halsey, Harkins–Jura and Janovics. All are fitted by
 bounded nonlinear least squares (`scipy.optimize.curve_fit`), reported with
 *R*² and mean absolute error, and accompanied by linearised diagnostic plots.
+
+### Uncertainty and model selection (v1.1)
+
+- **Replicates** are averaged per point; Cₜ/Cₑ std, q std and %R std are the
+  standard deviations *between replicates*, and the mean instrument SD of the
+  replicate files is reported separately (`Cₜ std instr`, `Ce_std_instr`).
+- **Standard errors** of every parameter, from the covariance of the
+  nonlinear least-squares fit, reprojected to the molar and charge bases.
+- **AIC, AICc and BIC** (K = parameters + 1) for every model, and a per-series
+  *Model selection* table with ΔAICc, Akaike weights and ΔBIC across the
+  default and the user-selected optional models.
+- **Bootstrap confidence intervals** (default 2000 resamples, seed 42, 95 %)
+  for the PFO, PSO, Langmuir and Freundlich parameters, obtained by
+  resampling the replicates of every point; the bootstrap distributions are
+  propagated to **ratios between series** (between metals, within a mixture,
+  and mixture/mono R_q, R_K), with P(ratio > 1).
+- **Effective ionic charges**: the nominal |z| used by the Charge basis can be
+  replaced by a user-defined effective charge (e.g. from a speciation
+  calculation) in the sidebar.
+
+All settings are in the sidebar panels *📏 Uncertainty & model selection* and
+*⚛️ Effective ionic charges*; everything is included in the TXT report and in
+the CSV exports (`*_parameter_uncertainty_*`, `*_ratios_*`,
+`*_model_selection.csv`).
 
 ### Competitiveness indicators
 
@@ -116,23 +155,66 @@ afterwards by comparing the fitted parameters between matrices:
 app.py              entry point (data source, sidebar, tab layout)
 utils.py            Mode 1 parsers, XRF CSV reader, kinetic models
 mode2.py            Mode 2 workbook parser/reader
-units.py            IUPAC lookup table + Mass/Mol/Charge conversion
+units.py            IUPAC lookup table + Mass/Mol/Charge conversion,
+                    user-defined effective charges
+uncertainty.py      standard errors, AIC/AICc/BIC, bootstrap, ratios (v1.1)
+uncertainty_ui.py   Streamlit glue for uncertainty.py (cached bootstrap)
+version.py          version string
 indicators.py       competitiveness indicators (Levels 1-3, cross-axis)
 plots.py            grouped Mono/Bi/Tri comparison plots
 indicator_plots.py  competitiveness figures
 exports.py          downloadable tables for any reporting basis
 tabs/               one module per tab
 data/               iupac_molar_masses.csv (Z = 1-92, extendable)
-tests/              experimental sample datasets
-hmlabfiles/         simulated benchmark datasets
+hmlabfiles/         example datasets (hybrid Cu/Pb, Pb/Cu/Cr and Pb/Cd/Cu benchmarks)
+validation/         scripts that reproduce the article and test robustness
+figures/            scripts that regenerate the article figures
 ```
+
+## Validation
+
+```bash
+python validation/reproduce_article.py   # runs the app headless on the hybrid
+                                         # Cu/Pb dataset and checks Tables 3–4,
+                                         # the bootstrap ratios and the
+                                         # replicate-SD definitions
+python validation/noise_robustness.py    # Monte Carlo (N = 500 per level) of the
+                                         # Pb/Cu/Cr competitiveness analysis
+                                         # under 1–10 % concentration noise
+```
+
+Results of both scripts are stored in `validation/results/`.
+
+## Article figures
+
+```bash
+pip install matplotlib                    # only needed for the figure scripts
+python figures/make_article_figures.py    # Figs. 1, 2, 4, 5, 6 of the article
+python figures/make_fig_architecture.py   # Fig. 3 (software architecture)
+```
+
+Both scripts write to `figures/output/`. The data figures are computed from
+`hmlabfiles/` with HMLab's own reader, fits and indicators.
+
+## Changes in v1.1
+
+- Parameter standard errors, AIC/AICc/BIC and a model-selection table
+  (Kinetics and Isotherms tabs, report and CSV exports).
+- Bootstrap confidence intervals of the replicates and their propagation to
+  ratios between series.
+- User-defined effective ionic charges for the Charge basis.
+- Kinetics "Averaged data": `Cₜ std` is now the SD between replicates (as
+  `q std`, and as `Cₑ std` in the isotherms); the mean instrument SD moved to
+  the new `Cₜ std instr` column (`Ce_std_instr` for isotherms). Fitted
+  parameters and indicators are unchanged.
+- Hybrid Cu/Pb example dataset, `validation/` and `figures/` scripts.
 
 ## Citing HMLab
 
 If you use HMLab in your research, please cite the accompanying SoftwareX
 article:
 
-> F. Suñol, F. G. Velasco, J. E. García, *HMLab: a Streamlit application for
+> F. Suñol, F. G. Velasco, J. E. Garcia, *HMLab: a Streamlit application for
 > the automated kinetic, isotherm and competitiveness analysis of mono- and
 > multi-element heavy-metal batch adsorption experiments*, SoftwareX (2026).
 

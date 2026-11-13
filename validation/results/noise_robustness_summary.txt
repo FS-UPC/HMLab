@@ -1,0 +1,106 @@
+HMLab v1.1 — Monte Carlo robustness of the Pb/Cu/Cr competitiveness analysis
+N = 500 realisations per noise level, seed = 2026; multiplicative Gaussian noise on every measured Cₜ and Cₑ.
+Noise-free reference = HMLab PSO / Langmuir fits of the benchmark.
+
+Noise-free conclusions:
+  affinity order (kinetics, mono q): Pb > Cu > Cr
+  affinity order (isotherms, mono q): Pb > Cu > Cr
+  Level-1 leader, ternary (kinetics, mass): Pb
+  Level-1 leader, ternary (kinetics, molar): Cr
+  Level-1 leader, ternary (kinetics, charge): Cr
+  Level-1 leader, ternary (isotherms, mass): Pb
+  Level-1 leader, ternary (isotherms, molar): Cr
+  Level-1 leader, ternary (isotherms, charge): Cr
+  Level-3 dominance Cr+Cu: Cr dominates Cu
+  Level-3 dominance Cr+Pb: mutual / symmetric competition
+  Level-3 dominance Cu+Pb: Pb dominates Cu
+  class Cu in Cu+Cr: STRONG antagonism
+  class Cr in Cu+Cr: STRONG antagonism
+  class Pb in Pb+Cr: THERMODYNAMIC competition
+  class Cr in Pb+Cr: STRONG antagonism
+  class Pb in Pb+Cu: THERMODYNAMIC competition
+  class Cu in Pb+Cu: STRONG antagonism
+  class Pb in Pb+Cu+Cr: STRONG antagonism
+  class Cu in Pb+Cu+Cr: STRONG antagonism
+  class Cr in Pb+Cu+Cr: STRONG antagonism
+
+Percentage of realisations reproducing each conclusion:
+CV (%)                                                                     1.0    2.0   5.0   10.0
+Conclusion                                                                                        
+affinity order (kinetics, mono q)                                         100.0  100.0  99.4  87.6
+affinity order (isotherms, mono q)                                        100.0  100.0  99.4  93.6
+Level-1 leader, ternary (kinetics, mass)                                  100.0   98.6  72.6  48.4
+Level-1 leader, ternary (kinetics, molar)                                  87.8   73.0  54.4  49.4
+Level-1 leader, ternary (kinetics, charge)                                 99.8   94.4  73.6  64.8
+Level-1 leader, ternary (isotherms, mass)                                 100.0  100.0  98.0  86.4
+Level-1 leader, ternary (isotherms, molar)                                100.0   96.4  76.0  62.6
+Level-1 leader, ternary (isotherms, charge)                               100.0  100.0  95.6  79.8
+Level-3 dominance Cr+Cu                                                   100.0   94.0  75.2  63.4
+Level-3 dominance Cr+Pb                                                    56.0   38.8  16.8  10.2
+Level-3 dominance Cu+Pb                                                   100.0   99.6  87.2  72.0
+class Cu in Cu+Cr                                                          61.0   70.4  68.8  55.2
+class Cr in Cu+Cr                                                          63.2   48.2  37.8  32.6
+class Pb in Pb+Cr                                                          48.2   28.4  13.2   6.0
+class Cr in Pb+Cr                                                          58.4   55.0  42.0  35.6
+class Pb in Pb+Cu                                                          58.8   34.6  13.4   5.4
+class Cu in Pb+Cu                                                          53.2   56.2  54.0  48.6
+class Pb in Pb+Cu+Cr                                                       61.4   55.2  58.8  54.4
+class Cu in Pb+Cu+Cr                                                       73.8   72.4  67.2  52.2
+class Cr in Pb+Cu+Cr                                                       72.6   73.4  58.0  48.0
+GROUP: Mono-element affinity order Pb > Cu > Cr (kinetics and isotherms)  100.0  100.0  98.8  82.0
+GROUP: Level-1 leader of the ternary, isotherm capacities (3 bases)       100.0   96.4  76.0  60.4
+GROUP: Level-1 leader of the ternary, kinetic capacities (3 bases)         87.8   72.8  42.4  23.6
+GROUP: Level-3 pair dominance (3 binary pairs, kinetics)                   56.0   37.2  11.2   4.6
+GROUP: Cross-axis competition class (9 metal-mixture cases)                 0.8    0.2   0.0   0.0
+ALL conclusions jointly                                                     0.6    0.0   0.0   0.0
+
+Indicators of the ternary mixture — median [p2.5, p97.5]:
+ CV (%)  Indicator  Noise-free  Median       p2.5   p97.5
+    1.0 S_q kin Pb       0.243   0.243      0.219   0.268
+    1.0 S_q kin Cu       0.677   0.675      0.580   0.742
+    1.0 S_q kin Cr       0.461   0.456      0.311   0.554
+    1.0 S_q iso Pb       0.249   0.249      0.228   0.269
+    1.0 S_q iso Cu       0.522   0.522      0.472   0.565
+    1.0 S_q iso Cr       0.261   0.262      0.218   0.301
+    1.0     R_v Pb       0.927   0.926      0.789   1.079
+    1.0     R_K Pb       0.798   0.798      0.751   0.849
+    1.0     R_v Cu       0.871   0.630      0.289   1.806
+    1.0     R_K Cu       0.615   0.614      0.509   0.728
+    1.0     R_v Cr       0.875   0.664      0.406   1.626
+    1.0     R_K Cr       0.696   0.698      0.617   0.777
+    2.0 S_q kin Pb       0.243   0.244      0.194   0.290
+    2.0 S_q kin Cu       0.677   0.680      0.363   0.788
+    2.0 S_q kin Cr       0.461   0.453      0.018   0.628
+    2.0 S_q iso Pb       0.249   0.251      0.212   0.288
+    2.0 S_q iso Cu       0.522   0.523      0.418   0.593
+    2.0 S_q iso Cr       0.261   0.263      0.177   0.337
+    2.0     R_v Pb       0.927   0.921      0.700   1.275
+    2.0     R_K Pb       0.798   0.803      0.717   0.906
+    2.0     R_v Cu       0.871   0.512      0.141   3.762
+    2.0     R_K Cu       0.615   0.619      0.441   0.831
+    2.0     R_v Cr       0.875   0.668      0.179   3.138
+    2.0     R_K Cr       0.696   0.698      0.556   0.857
+    5.0 S_q kin Pb       0.243   0.249      0.100   0.341
+    5.0 S_q kin Cu       0.677   0.680    -65.577   0.859
+    5.0 S_q kin Cr       0.461   0.462   -118.218   0.771
+    5.0 S_q iso Pb       0.249   0.249      0.150   0.332
+    5.0 S_q iso Cu       0.522   0.526     -0.042   0.689
+    5.0 S_q iso Cr       0.261   0.263     -0.016   0.419
+    5.0     R_v Pb       0.927   0.861      0.469   1.792
+    5.0     R_K Pb       0.798   0.800      0.608   1.053
+    5.0     R_v Cu       0.871   0.493      0.000  39.846
+    5.0     R_K Cu       0.615   0.639      0.185   1.334
+    5.0     R_v Cr       0.875   0.673      0.000  48.659
+    5.0     R_K Cr       0.696   0.696      0.370   1.174
+   10.0 S_q kin Pb       0.243   0.259     -0.061   0.459
+   10.0 S_q kin Cu       0.677   0.675  -8340.577   0.902
+   10.0 S_q kin Cr       0.461   0.359 -16836.518   0.873
+   10.0 S_q iso Pb       0.249   0.245      0.040   0.397
+   10.0 S_q iso Cu       0.522   0.533  -8810.960   0.771
+   10.0 S_q iso Cr       0.261   0.264     -0.541   0.555
+   10.0     R_v Pb       0.927   0.865      0.198   6.033
+   10.0     R_K Pb       0.798   0.799      0.471   1.343
+   10.0     R_v Cu       0.871   0.524      0.000 154.589
+   10.0     R_K Cu       0.615   0.681      0.000   2.903
+   10.0     R_v Cr       0.875   0.557      0.000 619.112
+   10.0     R_K Cr       0.696   0.707      0.177   1.996

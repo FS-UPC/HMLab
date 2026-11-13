@@ -7,6 +7,8 @@ including extra kinetic / isotherm models when selected by the user.
 """
 
 from datetime import datetime
+
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -14,9 +16,12 @@ from exports import (
     indicator_tables,
     kinetic_reference_note,
     non_exact_models,
+    param_uncertainty,
+    ratio_table,
     tables_for_basis,
     three_bases_tables,
 )
+from version import HMLAB_VERSION
 from indicators import KIN_REF_FIT
 from units import (
     BASIS_ORDER,
@@ -28,6 +33,8 @@ from units import (
     k2_unit,
     kf_unit,
     kl_unit,
+    effective_charges,
+    nominal_charge,
     resolve_basis,
     unit_selector,
 )
@@ -149,6 +156,78 @@ def _basis_line(basis: str, blocked: list[str]) -> str:
     return txt
 
 
+def _unc_line(model: str, fit: dict, metal: str, names, units,
+              level: float) -> list[str]:
+    """
+    'value ± SE [CI]' lines of a default model on the three bases (v1.1).
+    *units* holds one unit function per parameter (None = basis-invariant).
+    """
+    if not fit or "popt_mg" not in fit:
+        return []
+    out = []
+    for i, (name, unit_fn) in enumerate(zip(names, units)):
+        parts = []
+        bases = BASIS_ORDER if unit_fn is not None else [MASS_BASIS]
+        for b in bases:
+            f = basis_factor(metal, b)
+            if f is None:
+                parts.append("n/a")
+                continue
+            p, se, lo, hi = param_uncertainty(model, fit, f, level)
+            txt = f"{p[i]:.6g} ± {se[i]:.3g}"
+            if np.isfinite(lo[i]) and np.isfinite(hi[i]):
+                txt += f" [{lo[i]:.6g}, {hi[i]:.6g}]"
+            if unit_fn is not None:
+                txt += f" {unit_fn(b)}"
+            parts.append(txt)
+        out.append(f"       {name:<5}= " + "  |  ".join(parts))
+    return out
+
+
+def _ic_text(fit: dict) -> str:
+    def v(x):
+        return "n/a" if x is None or not np.isfinite(x) else f"{x:.3f}"
+    return (f"AIC={v(fit.get('AIC'))}  AICc={v(fit.get('AICc'))}  "
+            f"BIC={v(fit.get('BIC'))}  (n={fit.get('n_pts', fit.get('n'))}, "
+            f"p={fit.get('k')})")
+
+
+def _selection_and_ratios(res: dict, study: str, basis: str) -> list[str]:
+    """Model-selection and bootstrap-ratio subsections of one study (v1.1)."""
+    out = []
+    sel = (res or {}).get("model_selection")
+    if sel is not None and not sel.empty:
+        out.append(_subsection(f"Model selection — AIC / AICc / BIC  ({study})"))
+        out.append("  Lowest value = preferred model; Δ < 2 no meaningful "
+                   "difference, Δ > 10 essentially no support; w = Akaike weight.")
+        out.append(sel.drop(columns=[c for c in ("Note",) if c in sel.columns
+                                     and not sel[c].astype(str).str.strip().any()])
+                   .round(4).to_string(index=False))
+    rat = ratio_table((res or {}).get("series", []), study, basis,
+                      (res or {}).get("unc_settings", {}).get("level", 95.0))
+    if not rat.empty:
+        out.append(_subsection(f"Ratios between series — bootstrap propagation  ({study})"))
+        out.append(f"  Basis: {basis_name(basis)} (ratios of the same metal are "
+                   f"basis-independent).")
+        out.append(rat.round(5).to_string(index=False))
+    return out
+
+
+def _unc_header(res: dict) -> list[str]:
+    cfg = (res or {}).get("unc_settings", {})
+    if not cfg:
+        return []
+    txt = ("  Uncertainty: value ± standard error (fit covariance)")
+    if cfg.get("bootstrap"):
+        txt += (f" [{cfg.get('level', 95):g}% percentile bootstrap CI of the "
+                f"replicates, {cfg.get('n_boot')} resamples, seed "
+                f"{cfg.get('seed')}; omitted when there is a single replicate "
+                f"per point]")
+    return [txt,
+            "  Model selection: AIC, AICc and BIC from the mass-basis fit, "
+            "K = parameters + 1; lower is better."]
+
+
 # ── Report builder ─────────────────────────────────────────────────────────────
 
 def build_report(basis: str = MASS_BASIS) -> str:
@@ -163,6 +242,7 @@ def build_report(basis: str = MASS_BASIS) -> str:
     ts = datetime.now().strftime("%Y-%m-%d  %H:%M:%S")
 
     lines.append("HMLab — HEAVY-METAL ADSORPTION ANALYSIS — RESULTS REPORT")
+    lines.append(f"HMLab version: v{HMLAB_VERSION}")
     lines.append(f"Generated: {ts}")
     lines.append(f"Reporting basis: {basis_name(basis).upper()} "
                  f"(concentrations in {conc_unit(basis)}, "
@@ -170,6 +250,11 @@ def build_report(basis: str = MASS_BASIS) -> str:
     lines.append("Fitted parameters are additionally given on all three bases — "
                  "Mass (mg) | Mol (mmol) | Charge (meq).")
     lines.append("Competitiveness indicators are dimensionless (basis-independent).")
+    _eff = effective_charges()
+    if _eff:
+        lines.append("Charge basis — user-defined effective charges: " + ", ".join(
+            f"{k.capitalize()} |z_eff| = {v:g} (nominal {abs(nominal_charge(k) or 0):g})"
+            for k, v in sorted(_eff.items())))
 
     # ── Kinetics ───────────────────────────────────────────────────────────────
     lines.append(_section("KINETICS"))
@@ -210,13 +295,16 @@ def build_report(basis: str = MASS_BASIS) -> str:
         _f = _row_factor(_b)
         _cu, _qu = conc_unit(_b), cap_unit(_b)
         lines.append(_basis_line(_b, _blocked))
+        lines.append("  Cₜ std and q std: SD between replicates (n − 1; nan for a "
+                     "single replicate). Cₜ std instr: mean instrument SD of the "
+                     "replicate files.")
         lines.append(
             f"  {'Metal':>6} {'N (' + _cu + ')':>13} {'AdsCode':>10} {'AdsConc':>8}"
             f" {'t (min)':>8} {'Reps':>5}"
-            f" {'Cₜ (' + _cu + ')':>14} {'Cₜ std':>12}"
+            f" {'Cₜ (' + _cu + ')':>14} {'Cₜ std':>12} {'Cₜ std instr':>13}"
             f" {'q (' + _qu + ')':>14} {'q std':>12}"
         )
-        lines.append("  " + "-" * 112)
+        lines.append("  " + "-" * 126)
         for _, row in avg_df_rep.iterrows():
             k = _f(row.get("Metal", ""))
             lines.append(
@@ -226,6 +314,7 @@ def build_report(basis: str = MASS_BASIS) -> str:
                 f" {row['t (min)']:>8.1f} {int(row['Reps']):>5}"
                 f" {row['Cₜ (mg/L)'] * k:>14.5f}"
                 f" {row.get('Cₜ std (mg/L)', float('nan')) * k:>12.5f}"
+                f" {row.get('Cₜ std instr (mg/L)', float('nan')) * k:>13.5f}"
                 f" {row['q (mg/g)'] * k:>14.6f}"
                 f" {row.get('q std', float('nan')) * k:>12.6f}"
             )
@@ -234,6 +323,8 @@ def build_report(basis: str = MASS_BASIS) -> str:
 
     lines.append(_subsection("Default kinetic models  —  Pseudo-1st & 2nd order  (per series)"))
     series_list = kin.get("series", [])
+    lines.extend(_unc_header(kin))
+    _lvl_k = kin.get("unc_settings", {}).get("level", 95.0)
     if series_list:
         for s in series_list:
             lines.append(f"\n  Series: {s['label']}")
@@ -245,6 +336,10 @@ def build_report(basis: str = MASS_BASIS) -> str:
                              f"R²={m1['r2']:.6f}   (k₁ is basis-invariant)")
                 lines.append(f"       qₑ  = {_tri(m1['qe_mg'], _metal, cap_unit)}")
                 lines.append(f"       MAE = {_tri(m1.get('mae_mg'), _metal, cap_unit)}")
+                lines.extend(_unc_line("PFO", m1, _metal, ("qₑ", "k₁"),
+                                       (cap_unit, None), _lvl_k))
+                if "AICc" in m1:
+                    lines.append(f"       {_ic_text(m1)}")
             else:
                 lines.append("    1st-order: fit did not converge")
             m2 = s.get("2nd")
@@ -253,6 +348,10 @@ def build_report(basis: str = MASS_BASIS) -> str:
                 lines.append(f"       qₑ  = {_tri(m2['qe_mg'], _metal, cap_unit)}")
                 lines.append(f"       k₂  = {_tri(m2['k2_mg'], _metal, k2_unit, '{:.8f}', inverse=True)}")
                 lines.append(f"       MAE = {_tri(m2.get('mae_mg'), _metal, cap_unit)}")
+                lines.extend(_unc_line("PSO", m2, _metal, ("qₑ", "k₂"),
+                                       (cap_unit, k2_unit), _lvl_k))
+                if "AICc" in m2:
+                    lines.append(f"       {_ic_text(m2)}")
             else:
                 lines.append("    2nd-order: fit did not converge")
     elif kin:
@@ -283,8 +382,15 @@ def build_report(basis: str = MASS_BASIS) -> str:
                 mae_ = rec.get("mae_mg", rec.get("mae", float("nan")))
                 lines.append(f"      R²         = {r2_:.6f}")
                 lines.append(f"      MAE        = {mae_:.6f}")
+                if rec.get("se_mg"):
+                    lines.append("      SE (mass)  : " + "  ".join(
+                        f"{k}±{v:.4g}" for k, v in rec["se_mg"].items()))
+                if rec.get("n_pts") is not None:
+                    lines.append(f"      {_ic_text(rec)}")
     else:
         lines.append("  (no additional kinetic models selected)")
+
+    lines.extend(_selection_and_ratios(kin, "kinetics", basis))
 
     # ── Isotherms ──────────────────────────────────────────────────────────────
     lines.append(_section("ISOTHERMS"))
@@ -330,25 +436,31 @@ def build_report(basis: str = MASS_BASIS) -> str:
         _f = _row_factor(_b)
         _cu, _qu = conc_unit(_b), cap_unit(_b)
         lines.append(_basis_line(_b, _blocked))
+        lines.append("  Ce std and qe std: SD between replicates (n − 1; nan for a "
+                     "single replicate). Ce std instr: mean instrument SD of the "
+                     "replicate files.")
         lines.append(
             f"  {'Metal':>6} {'N (' + _cu + ')':>13} {'AdsCode':>8}"
             f" {'Cads (g/L)':>10} {'Reps':>5}"
-            f" {'Cₑ (' + _cu + ')':>14} {'Ce std':>12}"
+            f" {'Cₑ (' + _cu + ')':>14} {'Ce std':>12} {'Ce std instr':>13}"
             f" {'qₑ (' + _qu + ')':>14} {'qe std':>12}"
         )
-        lines.append("  " + "-" * 110)
+        lines.append("  " + "-" * 124)
         for _, row in avg_df_iso.iterrows():
             k = _f(row.get("Metal", ""))
             lines.append(
                 f"  {str(row.get('Metal','')):>6} {row['N (mg/L)'] * k:>13.5f}"
                 f" {str(row['AdsCode']):>8} {row['AdsConc (g/L)']:>10.2f} {int(row['Reps']):>5}"
                 f" {row['Cₑ (mg/L)'] * k:>14.5f} {row.get('Ce_std', float('nan')) * k:>12.5f}"
+                f" {row.get('Ce_std_instr', float('nan')) * k:>13.5f}"
                 f" {row['qₑ (mg/g)'] * k:>14.6f} {row.get('qe_std', float('nan')) * k:>12.6f}"
             )
     else:
         lines.append("  (no data)")
 
     lines.append(_subsection("Default isotherm models  —  Langmuir & Freundlich  (per series)"))
+    lines.extend(_unc_header(iso))
+    _lvl_i = iso.get("unc_settings", {}).get("level", 95.0)
     if not iso.get("series"):
         lines.append("  (isotherms tab not yet processed)")
     else:
@@ -383,6 +495,10 @@ def build_report(basis: str = MASS_BASIS) -> str:
                 lines.append(f"       R_L    = {lm['RL']:.6f}  → {interp}  (basis-invariant)")
                 lines.append(f"       R²     = {lm['r2']:.6f}")
                 lines.append(f"       MAE    = {_tri(lm.get('mae_mg'), _metal, cap_unit)}")
+                lines.extend(_unc_line("Langmuir", lm, _metal, ("q_max", "K_L"),
+                                       (cap_unit, kl_unit), _lvl_i))
+                if "AICc" in lm:
+                    lines.append(f"       {_ic_text(lm)}")
             else:
                 lines.append("       Fit did not converge.")
 
@@ -408,6 +524,10 @@ def build_report(basis: str = MASS_BASIS) -> str:
                 lines.append(f"       1/n    = {fm['inv_n']:.6f}  → {fav}")
                 lines.append(f"       R²     = {fm['r2']:.6f}")
                 lines.append(f"       MAE    = {_tri(fm.get('mae_mg'), _metal, cap_unit)}")
+                lines.extend(_unc_line("Freundlich", fm, _metal, ("K_F", "n"),
+                                       (kf_unit, None), _lvl_i))
+                if "AICc" in fm:
+                    lines.append(f"       {_ic_text(fm)}")
             else:
                 lines.append("       Fit did not converge.")
 
@@ -433,8 +553,15 @@ def build_report(basis: str = MASS_BASIS) -> str:
                 mae_ = rec.get("mae_mg", rec.get("mae", float("nan")))
                 lines.append(f"      R²         = {r2_:.6f}")
                 lines.append(f"      MAE        = {mae_:.6f}")
+                if rec.get("se_mg"):
+                    lines.append("      SE (mass)  : " + "  ".join(
+                        f"{k}±{v:.4g}" for k, v in rec["se_mg"].items()))
+                if rec.get("n_pts") is not None:
+                    lines.append(f"      {_ic_text(rec)}")
     else:
         lines.append("  (no additional isotherm models selected)")
+
+    lines.extend(_selection_and_ratios(iso, "isotherms", basis))
 
     # ── Competitiveness indicators ─────────────────────────────────────────────
     lines.append(_section("COMPETITIVENESS INDICATORS"))
@@ -565,6 +692,9 @@ def render() -> None:
             "linear_1st_order": "Linearised 1st order — ln(qₑ − q) vs. t",
             "linear_2nd_order": "Linearised 2nd order — t/q vs. t",
             "extra_models_params": "Additional kinetic models — parameters",
+            "parameter_uncertainty": "PFO & PSO parameters — SE and bootstrap CI",
+            "ratios":           "Ratios between series — bootstrap CI",
+            "model_selection":  "Model selection — AIC / AICc / BIC",
         }
         _ISO_LABELS = {
             "qe_vs_ce":         "qₑ vs. Cₑ — all series (chart data)",
@@ -573,6 +703,9 @@ def render() -> None:
             "linear_langmuir":  "Linearised Langmuir — Cₑ/qₑ vs. Cₑ",
             "linear_freundlich": "Linearised Freundlich — ln qₑ vs. ln Cₑ",
             "extra_models_params": "Additional isotherm models — parameters",
+            "parameter_uncertainty": "Langmuir & Freundlich parameters — SE and bootstrap CI",
+            "ratios":           "Ratios between series — bootstrap CI",
+            "model_selection":  "Model selection — AIC / AICc / BIC",
         }
 
         def _pretty(fname: str) -> str:

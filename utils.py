@@ -1,5 +1,6 @@
 """
-utils.py — shared helpers: XRF CSV reading, filename parsing and kinetic models.
+utils.py — shared helpers: XRF CSV reading, filename parsing and the default
+kinetic (PFO, PSO) and isotherm (Langmuir, Freundlich) models.
 
 HMLab accepts two complementary input formats, which may be mixed in one
 analysis:
@@ -113,6 +114,20 @@ def model_second_order(t, qe, k2):
     """Pseudo-second-order:  q(t) = k2·qe²·t / (1 + k2·qe·t)."""
     denom = 1.0 + k2 * qe * t
     return (k2 * qe**2 * t) / np.where(denom == 0, 1e-12, denom)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Default isotherm models
+# ═════════════════════════════════════════════════════════════════════════════
+
+def langmuir(Ce, qmax, KL):
+    """Langmuir:  qe = qmax·KL·Ce / (1 + KL·Ce)."""
+    return (qmax * KL * Ce) / (1.0 + KL * Ce)
+
+
+def freundlich(Ce, KF, n):
+    """Freundlich:  qe = KF·Ce^(1/n)."""
+    return KF * np.power(np.abs(Ce), 1.0 / n)
 
 
 def fit_kinetic(model_fn, t_arr, q_arr, p0, bounds):

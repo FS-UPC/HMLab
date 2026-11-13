@@ -18,6 +18,9 @@ The plotted quantities are all covered here:
     fitted model parameters ...... *_model_parameters_<basis>.csv
     linearised diagnostics ....... *_linear_*_<basis>.csv
     optional-model curves/params . *_extra_models_*_<basis>.csv
+    parameter SE / bootstrap CI .. *_parameter_uncertainty_<basis>.csv   (v1.1)
+    ratios between series ........ *_ratios_<basis>.csv                  (v1.1)
+    AIC / AICc / BIC ranking ..... *_model_selection.csv                 (v1.1)
 
 The grouped Mono/Bi/Tri comparison figures re-plot the same series, so their
 data is the ``*_data_<basis>.csv`` table filtered by its ``Metal``, ``System``
@@ -59,6 +62,15 @@ from units import (
     scale_isotherm_params,
     scale_kinetic_params,
 )
+from uncertainty import (
+    DEFAULT_CI_LEVEL,
+    comparable_pairs,
+    percentile_ci,
+    rank_models,
+    ratio_stats,
+    reproject,
+    reproject_se,
+)
 from utils import model_first_order, model_second_order
 
 _N_CURVE = 200          # points per fitted curve
@@ -76,6 +88,179 @@ def _factor(metal: str, basis: str) -> tuple[float, str]:
     if f is None:
         return 1.0, MASS_BASIS
     return f, basis
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Uncertainty helpers (v1.1)
+# ══════════════════════════════════════════════════════════════════════════════
+
+# Default models of each study: (model name, key in the series dict,
+# parameter labels).
+_DEFAULT_MODELS = {
+    "kinetics":  [("PFO", "1st", ("qe", "k1")), ("PSO", "2nd", ("qe", "k2"))],
+    "isotherms": [("Langmuir", "langmuir", ("q_max", "K_L")),
+                  ("Freundlich", "freundlich", ("K_F", "n"))],
+}
+
+# Parameters whose ratio between series is reported, per study.
+_RATIO_PARAMS = {
+    "kinetics":  [("PSO", "2nd", 0, "qe (PSO)"), ("PFO", "1st", 0, "qe (PFO)")],
+    "isotherms": [("Langmuir", "langmuir", 0, "q_max (Langmuir)"),
+                  ("Langmuir", "langmuir", 1, "K_L (Langmuir)")],
+}
+
+
+def _level(res: dict) -> float:
+    return (res or {}).get("unc_settings", {}).get("level", DEFAULT_CI_LEVEL)
+
+
+def param_uncertainty(model: str, fit: dict, f: float, level: float):
+    """
+    (values, SEs, CI-low, CI-high) of a default-model fit on the basis with
+    factor *f*.  CI entries are NaN when no bootstrap was run.
+    """
+    p = reproject(model, fit["popt_mg"], f)
+    se = reproject_se(model, fit["popt_mg"], fit["pcov_mg"], f)
+    lo = hi = np.full(len(p), np.nan)
+    boot = fit.get("boot_mg")
+    if boot is not None and len(boot):
+        lo, hi = percentile_ci(reproject(model, boot, f), level)
+    return p, np.asarray(se, float), np.asarray(lo, float), np.asarray(hi, float)
+
+
+def _series_descriptor(s: dict, study: str) -> dict:
+    if study == "kinetics":
+        return {"metal": s["Metal"], "solution": s["Solution"],
+                "system": s["System"], "ads": s["AdsCode"],
+                "adsconc": s["AdsConc"], "pH": s.get("pH"), "N": s.get("N")}
+    return {"metal": s["Metal"], "solution": s["Solution"],
+            "system": s["System"], "ads": s["Ads"], "adsconc": s["Cads"],
+            "pH": s.get("pH"), "N": None}
+
+
+def ratio_table(series: list[dict], study: str, basis: str,
+                level: float = DEFAULT_CI_LEVEL) -> pd.DataFrame:
+    """
+    Ratios of fitted parameters between comparable series on *basis*, with
+    the bootstrap percentile interval and P(ratio > 1).
+
+    Pairs (see :func:`uncertainty.comparable_pairs`): two metals measured
+    alone, two metals of the same mixture, and one metal in a mixture over
+    its own mono-element reference.  When one of the two metals cannot be
+    converted to *basis*, the ratio is given on the mass basis and the
+    ``Basis`` column says so.
+    """
+    if not series:
+        return pd.DataFrame()
+    desc = [_series_descriptor(s, study) for s in series]
+    rows = []
+    for i, j, kind in comparable_pairs(desc):
+        a, b = series[i], series[j]
+        for model, key, idx, pname in _RATIO_PARAMS[study]:
+            A, B = a.get(key), b.get(key)
+            if not A or not B or "popt_mg" not in A or "popt_mg" not in B:
+                continue
+            fa, ua = _factor(a["Metal"], basis)
+            fb, ub = _factor(b["Metal"], basis)
+            used = basis
+            if ua != basis or ub != basis:
+                fa = fb = 1.0
+                used = MASS_BASIS
+            pa = reproject(model, A["popt_mg"], fa)[idx]
+            pb = reproject(model, B["popt_mg"], fb)[idx]
+            ba = (reproject(model, A["boot_mg"], fa)[:, idx]
+                  if A.get("boot_mg") is not None else None)
+            bb = (reproject(model, B["boot_mg"], fb)[:, idx]
+                  if B.get("boot_mg") is not None else None)
+            st_ = ratio_stats(ba, bb, pa, pb, level)
+            rows.append({
+                "Basis":        basis_name(used) if a["Metal"] != b["Metal"]
+                                else "any (same metal)",
+                "Parameter":    pname,
+                "Comparison":   kind,
+                "Numerator":    a["label"],
+                "Denominator":  b["label"],
+                "Ratio":        st_["ratio"],
+                f"CI {level:g}% low":  st_["ci_low"],
+                f"CI {level:g}% high": st_["ci_high"],
+                "P(ratio > 1)": st_["p_gt_1"],
+                "Resamples":    st_["n"],
+            })
+    return pd.DataFrame(rows)
+
+
+def model_selection_table(series: list[dict], extra: list[dict],
+                          study: str) -> pd.DataFrame:
+    """
+    Per-series comparison of every fitted model (defaults and the optional
+    models selected by the user) by AIC, AICc and BIC, with ΔAICc, Akaike
+    weights and ΔBIC.  Computed on the mass basis; differences are
+    basis-invariant.
+    """
+    rows_all = []
+    for s in series:
+        rows = []
+        for model, key, _ in _DEFAULT_MODELS[study]:
+            fit = s.get(key)
+            if not fit or "AICc" not in fit:
+                continue
+            rows.append({"Series": s["label"], "Model": model,
+                         "p": fit["k"], "n": fit["n_pts"], "R2": fit["r2"],
+                         "MAE (mg/g)": fit.get("mae_mg"), "AIC": fit["AIC"],
+                         "AICc": fit["AICc"], "BIC": fit["BIC"]})
+        for rec in extra or []:
+            if rec.get("label") != s["label"] or rec.get("n_pts") is None:
+                continue
+            rows.append({"Series": s["label"], "Model": rec["model"],
+                         "p": rec["k"], "n": rec["n_pts"], "R2": rec.get("r2"),
+                         "MAE (mg/g)": rec.get("mae_mg"), "AIC": rec["AIC"],
+                         "AICc": rec["AICc"], "BIC": rec["BIC"]})
+        rows = rank_models(rows)
+        if rows:
+            finite = [r for r in rows if np.isfinite(r.get("ΔAICc", np.nan))]
+            fin_b = [r for r in rows if np.isfinite(r.get("ΔBIC", np.nan))]
+            b_aicc = min(finite, key=lambda r: r["ΔAICc"])["Model"] if finite else None
+            b_bic = min(fin_b, key=lambda r: r["ΔBIC"])["Model"] if fin_b else None
+            for r in rows:
+                marks = []
+                if r["Model"] == b_aicc:
+                    marks.append("AICc")
+                if r["Model"] == b_bic:
+                    marks.append("BIC")
+                r["Preferred by"] = " & ".join(marks)
+        rows_all.extend(rows)
+    cols = ["Series", "Model", "p", "n", "R2", "MAE (mg/g)", "AIC", "AICc",
+            "ΔAICc", "w (AICc)", "BIC", "ΔBIC", "Preferred by", "Note"]
+    df = pd.DataFrame(rows_all)
+    if df.empty:
+        return df
+    return df[[c for c in cols if c in df.columns]]
+
+
+def uncertainty_table(res: dict, study: str, basis: str) -> pd.DataFrame:
+    """Long table: one row per (series, default model, parameter)."""
+    level = _level(res)
+    rows = []
+    for s in (res or {}).get("series", []):
+        f, used = _factor(s["Metal"], basis)
+        for model, key, names in _DEFAULT_MODELS[study]:
+            fit = s.get(key)
+            if not fit or "popt_mg" not in fit:
+                continue
+            p, se, lo, hi = param_uncertainty(model, fit, f, level)
+            n_boot = 0 if fit.get("boot_mg") is None else len(fit["boot_mg"])
+            for k, name in enumerate(names):
+                rows.append({
+                    "Basis": basis_name(used), "Series": s["label"],
+                    "Metal": s["Metal"], "System": s["System"],
+                    "Solution": s["Solution"], "Model": model,
+                    "Parameter": name, "Value": p[k], "SE": se[k],
+                    f"CI {level:g}% low": lo[k], f"CI {level:g}% high": hi[k],
+                    "Bootstrap resamples": n_boot,
+                    "Replicates per point": (f"{min(s['n_reps'])}–{max(s['n_reps'])}"
+                                             if s.get("n_reps") else ""),
+                })
+    return pd.DataFrame(rows)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -113,6 +298,7 @@ def kinetics_tables(kin: dict, basis: str) -> dict[str, pd.DataFrame]:
                 f"q ({q_u})":       s["q_mg"][i] * f,
                 f"q std ({q_u})":   (s["q_std_mg"][i] * f
                                      if s.get("q_std_mg") is not None else None),
+                "Replicates":       (s["n_reps"][i] if s.get("n_reps") else None),
             })
     if rows:
         out[f"kinetics_q_vs_time_{tag}.csv"] = pd.DataFrame(rows)
@@ -130,21 +316,40 @@ def kinetics_tables(kin: dict, basis: str) -> dict[str, pd.DataFrame]:
             "AdsCode":  s["AdsCode"],
             "AdsConc (g/L)": s["AdsConc"],
         }
+        level = _level(kin)
         if "1st" in s:
             fit = s["1st"]
-            rows.append({**base, "Model": "PFO (pseudo-1st-order)",
-                         f"qe ({q_u})": fit["qe_mg"] * f,
-                         "k1 (min⁻¹)": fit["k1"],
-                         "k2": None, "R2": fit["r2"],
-                         f"MAE ({q_u})": (fit.get("mae_mg") or 0.0) * f})
+            row = {**base, "Model": "PFO (pseudo-1st-order)",
+                   f"qe ({q_u})": fit["qe_mg"] * f,
+                   "k1 (min⁻¹)": fit["k1"],
+                   "k2": None, "R2": fit["r2"],
+                   f"MAE ({q_u})": (fit.get("mae_mg") or 0.0) * f}
+            if "popt_mg" in fit:
+                _, se, lo, hi = param_uncertainty("PFO", fit, f, level)
+                row.update({"qe SE": se[0], f"qe CI{level:g} low": lo[0],
+                            f"qe CI{level:g} high": hi[0],
+                            "k1 SE": se[1], f"k1 CI{level:g} low": lo[1],
+                            f"k1 CI{level:g} high": hi[1]})
+                row["points"] = fit.get("n_pts")
+                row.update({c: fit.get(c) for c in ("AIC", "AICc", "BIC")})
+            rows.append(row)
         if "2nd" in s:
             fit = s["2nd"]
-            rows.append({**base, "Model": "PSO (pseudo-2nd-order)",
-                         f"qe ({q_u})": fit["qe_mg"] * f,
-                         "k1 (min⁻¹)": None,
-                         f"k2 ({k2_unit(used)})": fit["k2_mg"] / f,
-                         "R2": fit["r2"],
-                         f"MAE ({q_u})": (fit.get("mae_mg") or 0.0) * f})
+            row = {**base, "Model": "PSO (pseudo-2nd-order)",
+                   f"qe ({q_u})": fit["qe_mg"] * f,
+                   "k1 (min⁻¹)": None,
+                   f"k2 ({k2_unit(used)})": fit["k2_mg"] / f,
+                   "R2": fit["r2"],
+                   f"MAE ({q_u})": (fit.get("mae_mg") or 0.0) * f}
+            if "popt_mg" in fit:
+                _, se, lo, hi = param_uncertainty("PSO", fit, f, level)
+                row.update({"qe SE": se[0], f"qe CI{level:g} low": lo[0],
+                            f"qe CI{level:g} high": hi[0],
+                            "k2 SE": se[1], f"k2 CI{level:g} low": lo[1],
+                            f"k2 CI{level:g} high": hi[1]})
+                row["points"] = fit.get("n_pts")
+                row.update({c: fit.get(c) for c in ("AIC", "AICc", "BIC")})
+            rows.append(row)
     if rows:
         out[f"kinetics_model_parameters_{tag}.csv"] = pd.DataFrame(rows)
 
@@ -207,11 +412,26 @@ def kinetics_tables(kin: dict, basis: str) -> dict[str, pd.DataFrame]:
             "Metal":    rec.get("Metal"),
         }
         row.update(params)
+        if rec.get("se_mg"):
+            row.update({f"{k} SE (mass basis)": v for k, v in rec["se_mg"].items()})
         row["R2"] = rec.get("r2")
         row[f"MAE ({q_u})"] = (rec.get("mae_mg") or float("nan")) * f
+        row["points"] = rec.get("n_pts")      # 'n' is the nth-order exponent
+        row.update({c: rec.get(c) for c in ("AIC", "AICc", "BIC")})
         rows.append(row)
     if rows:
         out[f"kinetics_extra_models_params_{tag}.csv"] = pd.DataFrame(rows)
+
+    # ── v1.1: parameter uncertainty and ratios ─────────────────────────────
+    unc = uncertainty_table(kin, "kinetics", basis)
+    if not unc.empty:
+        out[f"kinetics_parameter_uncertainty_{tag}.csv"] = unc
+    rat = ratio_table(series, "kinetics", basis, _level(kin))
+    if not rat.empty:
+        out[f"kinetics_ratios_{tag}.csv"] = rat
+    sel = kin.get("model_selection")
+    if sel is not None and not sel.empty:
+        out["kinetics_model_selection.csv"] = sel
 
     return out
 
@@ -270,28 +490,49 @@ def isotherm_tables(iso: dict, basis: str) -> dict[str, pd.DataFrame]:
             "Metal": s["Metal"], "AdsCode": s["Ads"],
             "AdsConc (g/L)": s["Cads"],
         }
+        level = _level(iso)
         if "langmuir" in s:
             L = s["langmuir"]
-            rows.append({
+            row = {
                 **base, "Model": "Langmuir",
                 f"q_max ({q_u})": L["qmax_mg"] * f,
                 f"K_L ({kl_unit(used)})": L["KL_mg"] / f,
                 "R_L": L["RL"], f"C0 ref ({c_u})": L.get("C0_ref_mg", np.nan) * f,
                 "K_F": None, "n": None, "1/n": None,
                 "R2": L["r2"], f"MAE ({q_u})": (L.get("mae_mg") or 0.0) * f,
-            })
+            }
+            if "popt_mg" in L:
+                _, se, lo, hi = param_uncertainty("Langmuir", L, f, level)
+                row.update({"q_max SE": se[0], f"q_max CI{level:g} low": lo[0],
+                            f"q_max CI{level:g} high": hi[0],
+                            "K_L SE": se[1], f"K_L CI{level:g} low": lo[1],
+                            f"K_L CI{level:g} high": hi[1]})
+                # ('n' is the Freundlich exponent column, so the number of
+                # fitted points goes to 'points')
+                row.update({c: L.get(c) for c in ("AIC", "AICc", "BIC")})
+                row["points"] = L.get("n_pts")
+            rows.append(row)
         if "freundlich" in s:
             F = s["freundlich"]
             n = F["n"]
             # q = K_F·C^(1/n) ⇒ K_F scales as f^(1−1/n)
             KF = F.get("KF_mg", np.nan) * f ** (1.0 - 1.0 / n)
-            rows.append({
+            row = {
                 **base, "Model": "Freundlich",
                 f"q_max ({q_u})": None, f"K_L ({kl_unit(used)})": None,
                 "R_L": None, f"C0 ref ({c_u})": None,
                 "K_F": KF, "n": n, "1/n": 1.0 / n,
                 "R2": F["r2"], f"MAE ({q_u})": (F.get("mae_mg") or 0.0) * f,
-            })
+            }
+            if "popt_mg" in F:
+                _, se, lo, hi = param_uncertainty("Freundlich", F, f, level)
+                row.update({"K_F SE": se[0], f"K_F CI{level:g} low": lo[0],
+                            f"K_F CI{level:g} high": hi[0],
+                            "n SE": se[1], f"n CI{level:g} low": lo[1],
+                            f"n CI{level:g} high": hi[1]})
+                row.update({c: F.get(c) for c in ("AIC", "AICc", "BIC")})
+                row["points"] = F.get("n_pts")
+            rows.append(row)
     if rows:
         out[f"isotherms_model_parameters_{tag}.csv"] = pd.DataFrame(rows)
 
@@ -353,11 +594,26 @@ def isotherm_tables(iso: dict, basis: str) -> dict[str, pd.DataFrame]:
             "Metal":    rec.get("Metal"),
         }
         row.update(params)
+        if rec.get("se_mg"):
+            row.update({f"{k} SE (mass basis)": v for k, v in rec["se_mg"].items()})
         row["R2"] = rec.get("r2")
         row[f"MAE ({q_u})"] = (rec.get("mae_mg") or float("nan")) * f
+        row["points"] = rec.get("n_pts")
+        row.update({c: rec.get(c) for c in ("AIC", "AICc", "BIC")})
         rows.append(row)
     if rows:
         out[f"isotherms_extra_models_params_{tag}.csv"] = pd.DataFrame(rows)
+
+    # ── v1.1: parameter uncertainty and ratios ─────────────────────────────
+    unc = uncertainty_table(iso, "isotherms", basis)
+    if not unc.empty:
+        out[f"isotherms_parameter_uncertainty_{tag}.csv"] = unc
+    rat = ratio_table(series, "isotherms", basis, _level(iso))
+    if not rat.empty:
+        out[f"isotherms_ratios_{tag}.csv"] = rat
+    sel = iso.get("model_selection")
+    if sel is not None and not sel.empty:
+        out["isotherms_model_selection.csv"] = sel
 
     return out
 

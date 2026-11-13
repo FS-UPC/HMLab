@@ -1,0 +1,105 @@
+CV (%),Conclusion,Noise-free value,Recovered (%)
+1.0,"affinity order (kinetics, mono q)",Pb > Cu > Cr,100.0
+1.0,"affinity order (isotherms, mono q)",Pb > Cu > Cr,100.0
+1.0,"Level-1 leader, ternary (kinetics, mass)",Pb,100.0
+1.0,"Level-1 leader, ternary (kinetics, molar)",Cr,87.8
+1.0,"Level-1 leader, ternary (kinetics, charge)",Cr,99.8
+1.0,"Level-1 leader, ternary (isotherms, mass)",Pb,100.0
+1.0,"Level-1 leader, ternary (isotherms, molar)",Cr,100.0
+1.0,"Level-1 leader, ternary (isotherms, charge)",Cr,100.0
+1.0,Level-3 dominance Cr+Cu,Cr dominates Cu,100.0
+1.0,Level-3 dominance Cr+Pb,mutual / symmetric competition,56.0
+1.0,Level-3 dominance Cu+Pb,Pb dominates Cu,100.0
+1.0,class Cu in Cu+Cr,STRONG antagonism,61.0
+1.0,class Cr in Cu+Cr,STRONG antagonism,63.2
+1.0,class Pb in Pb+Cr,THERMODYNAMIC competition,48.2
+1.0,class Cr in Pb+Cr,STRONG antagonism,58.4
+1.0,class Pb in Pb+Cu,THERMODYNAMIC competition,58.8
+1.0,class Cu in Pb+Cu,STRONG antagonism,53.2
+1.0,class Pb in Pb+Cu+Cr,STRONG antagonism,61.4
+1.0,class Cu in Pb+Cu+Cr,STRONG antagonism,73.8
+1.0,class Cr in Pb+Cu+Cr,STRONG antagonism,72.6
+1.0,GROUP: Mono-element affinity order Pb > Cu > Cr (kinetics and isotherms),(all members),100.0
+1.0,"GROUP: Level-1 leader of the ternary, isotherm capacities (3 bases)",(all members),100.0
+1.0,"GROUP: Level-1 leader of the ternary, kinetic capacities (3 bases)",(all members),87.8
+1.0,"GROUP: Level-3 pair dominance (3 binary pairs, kinetics)",(all members),56.0
+1.0,GROUP: Cross-axis competition class (9 metal-mixture cases),(all members),0.8
+1.0,ALL conclusions jointly,,0.6
+2.0,"affinity order (kinetics, mono q)",Pb > Cu > Cr,100.0
+2.0,"affinity order (isotherms, mono q)",Pb > Cu > Cr,100.0
+2.0,"Level-1 leader, ternary (kinetics, mass)",Pb,98.6
+2.0,"Level-1 leader, ternary (kinetics, molar)",Cr,73.0
+2.0,"Level-1 leader, ternary (kinetics, charge)",Cr,94.4
+2.0,"Level-1 leader, ternary (isotherms, mass)",Pb,100.0
+2.0,"Level-1 leader, ternary (isotherms, molar)",Cr,96.4
+2.0,"Level-1 leader, ternary (isotherms, charge)",Cr,100.0
+2.0,Level-3 dominance Cr+Cu,Cr dominates Cu,94.0
+2.0,Level-3 dominance Cr+Pb,mutual / symmetric competition,38.8
+2.0,Level-3 dominance Cu+Pb,Pb dominates Cu,99.6
+2.0,class Cu in Cu+Cr,STRONG antagonism,70.4
+2.0,class Cr in Cu+Cr,STRONG antagonism,48.2
+2.0,class Pb in Pb+Cr,THERMODYNAMIC competition,28.4
+2.0,class Cr in Pb+Cr,STRONG antagonism,55.0
+2.0,class Pb in Pb+Cu,THERMODYNAMIC competition,34.6
+2.0,class Cu in Pb+Cu,STRONG antagonism,56.2
+2.0,class Pb in Pb+Cu+Cr,STRONG antagonism,55.2
+2.0,class Cu in Pb+Cu+Cr,STRONG antagonism,72.4
+2.0,class Cr in Pb+Cu+Cr,STRONG antagonism,73.4
+2.0,GROUP: Mono-element affinity order Pb > Cu > Cr (kinetics and isotherms),(all members),100.0
+2.0,"GROUP: Level-1 leader of the ternary, isotherm capacities (3 bases)",(all members),96.4
+2.0,"GROUP: Level-1 leader of the ternary, kinetic capacities (3 bases)",(all members),72.8
+2.0,"GROUP: Level-3 pair dominance (3 binary pairs, kinetics)",(all members),37.2
+2.0,GROUP: Cross-axis competition class (9 metal-mixture cases),(all members),0.2
+2.0,ALL conclusions jointly,,0.0
+5.0,"affinity order (kinetics, mono q)",Pb > Cu > Cr,99.4
+5.0,"affinity order (isotherms, mono q)",Pb > Cu > Cr,99.4
+5.0,"Level-1 leader, ternary (kinetics, mass)",Pb,72.6
+5.0,"Level-1 leader, ternary (kinetics, molar)",Cr,54.4
+5.0,"Level-1 leader, ternary (kinetics, charge)",Cr,73.6
+5.0,"Level-1 leader, ternary (isotherms, mass)",Pb,98.0
+5.0,"Level-1 leader, ternary (isotherms, molar)",Cr,76.0
+5.0,"Level-1 leader, ternary (isotherms, charge)",Cr,95.6
+5.0,Level-3 dominance Cr+Cu,Cr dominates Cu,75.2
+5.0,Level-3 dominance Cr+Pb,mutual / symmetric competition,16.8
+5.0,Level-3 dominance Cu+Pb,Pb dominates Cu,87.2
+5.0,class Cu in Cu+Cr,STRONG antagonism,68.8
+5.0,class Cr in Cu+Cr,STRONG antagonism,37.8
+5.0,class Pb in Pb+Cr,THERMODYNAMIC competition,13.2
+5.0,class Cr in Pb+Cr,STRONG antagonism,42.0
+5.0,class Pb in Pb+Cu,THERMODYNAMIC competition,13.4
+5.0,class Cu in Pb+Cu,STRONG antagonism,54.0
+5.0,class Pb in Pb+Cu+Cr,STRONG antagonism,58.8
+5.0,class Cu in Pb+Cu+Cr,STRONG antagonism,67.2
+5.0,class Cr in Pb+Cu+Cr,STRONG antagonism,58.0
+5.0,GROUP: Mono-element affinity order Pb > Cu > Cr (kinetics and isotherms),(all members),98.8
+5.0,"GROUP: Level-1 leader of the ternary, isotherm capacities (3 bases)",(all members),76.0
+5.0,"GROUP: Level-1 leader of the ternary, kinetic capacities (3 bases)",(all members),42.4
+5.0,"GROUP: Level-3 pair dominance (3 binary pairs, kinetics)",(all members),11.2
+5.0,GROUP: Cross-axis competition class (9 metal-mixture cases),(all members),0.0
+5.0,ALL conclusions jointly,,0.0
+10.0,"affinity order (kinetics, mono q)",Pb > Cu > Cr,87.6
+10.0,"affinity order (isotherms, mono q)",Pb > Cu > Cr,93.6
+10.0,"Level-1 leader, ternary (kinetics, mass)",Pb,48.4
+10.0,"Level-1 leader, ternary (kinetics, molar)",Cr,49.4
+10.0,"Level-1 leader, ternary (kinetics, charge)",Cr,64.8
+10.0,"Level-1 leader, ternary (isotherms, mass)",Pb,86.4
+10.0,"Level-1 leader, ternary (isotherms, molar)",Cr,62.6
+10.0,"Level-1 leader, ternary (isotherms, charge)",Cr,79.8
+10.0,Level-3 dominance Cr+Cu,Cr dominates Cu,63.4
+10.0,Level-3 dominance Cr+Pb,mutual / symmetric competition,10.2
+10.0,Level-3 dominance Cu+Pb,Pb dominates Cu,72.0
+10.0,class Cu in Cu+Cr,STRONG antagonism,55.2
+10.0,class Cr in Cu+Cr,STRONG antagonism,32.6
+10.0,class Pb in Pb+Cr,THERMODYNAMIC competition,6.0
+10.0,class Cr in Pb+Cr,STRONG antagonism,35.6
+10.0,class Pb in Pb+Cu,THERMODYNAMIC competition,5.4
+10.0,class Cu in Pb+Cu,STRONG antagonism,48.6
+10.0,class Pb in Pb+Cu+Cr,STRONG antagonism,54.4
+10.0,class Cu in Pb+Cu+Cr,STRONG antagonism,52.2
+10.0,class Cr in Pb+Cu+Cr,STRONG antagonism,48.0
+10.0,GROUP: Mono-element affinity order Pb > Cu > Cr (kinetics and isotherms),(all members),82.0
+10.0,"GROUP: Level-1 leader of the ternary, isotherm capacities (3 bases)",(all members),60.4
+10.0,"GROUP: Level-1 leader of the ternary, kinetic capacities (3 bases)",(all members),23.6
+10.0,"GROUP: Level-3 pair dominance (3 binary pairs, kinetics)",(all members),4.6
+10.0,GROUP: Cross-axis competition class (9 metal-mixture cases),(all members),0.0
+10.0,ALL conclusions jointly,,0.0

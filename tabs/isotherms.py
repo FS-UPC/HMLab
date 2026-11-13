@@ -19,6 +19,13 @@ Units: everything is computed once on the mass basis (mg/L, mg/g).  The Base
 selector (Mass / Mol / Charge) is a presentation lens — Cₑ and qₑ are scaled by
 1/M (mol) or |z|/M (charge) and K_L scales inversely, which is exactly
 equivalent to re-fitting in the chosen basis.
+
+Uncertainty (v1.1): Cₑ std and qₑ std are standard deviations between
+replicates; the mean instrument SD of the replicate files is kept apart as
+"Cₑ std instr".  Every fit reports parameter standard errors and
+AIC/AICc/BIC; with replicates, the Langmuir/Freundlich parameters also get
+bootstrap confidence intervals (each replicate keeps its own (Cₑ, qₑ) pair),
+propagated to ratios between series.
 """
 
 import os
@@ -31,6 +38,8 @@ from sklearn.metrics import r2_score, mean_absolute_error
 from sklearn.linear_model import LinearRegression
 
 from utils import (
+    freundlich,
+    langmuir,
     list_csv_files,
     read_hmlab_csv,
     read_hmlab_csv_bytes,
@@ -50,14 +59,13 @@ from units import (
 from indicators import solution_type
 from mode2 import list_mode2_files, read_mode2_file
 from plots import render_grouped_comparison
+from uncertainty import fit_model, replicate_groups, transform_se
+from uncertainty_ui import display_uncertainty, fmt, ic_line, run_bootstrap, settings
+from exports import model_selection_table, ratio_table
 
 # ── Isotherm models ────────────────────────────────────────────────────────────
-
-def langmuir(Ce, qmax, KL):
-    return (qmax * KL * Ce) / (1.0 + KL * Ce)
-
-def freundlich(Ce, KF, n):
-    return KF * np.power(np.abs(Ce), 1.0 / n)
+# langmuir() and freundlich() are defined in utils.py (shared with the
+# uncertainty engine).
 
 def _fit(model_fn, Ce, qe, p0, bounds):
     try:
@@ -249,7 +257,7 @@ def render(isotherms_dir: str) -> None:
                 "AdsConc (g/L)":  meta["AdsConc"],
                 "R":              meta["R"],
                 "Cₑ (mg/L)":     round(Ce, 4),
-                "Cₑ std (mg/L)": round(Ce_std, 4),
+                "Cₑ std instr (mg/L)": round(Ce_std, 4),
                 "%R":            round((N_metal - Ce) / N_metal * 100, 4) if N_metal > 1e-12 else None,
                 "qₑ (mg/g)":     round(qe, 6),
             })
@@ -274,7 +282,7 @@ def render(isotherms_dir: str) -> None:
                 "AdsConc (g/L)":  meta["AdsConc"],
                 "R":              p["rep"],
                 "Cₑ (mg/L)":     round(p["C"], 4),
-                "Cₑ std (mg/L)": round(p["C_std"], 4),
+                "Cₑ std instr (mg/L)": round(p["C_std"], 4),
                 "%R":            round((p["C0"] - p["C"]) / p["C0"] * 100, 4) if p["C0"] > 1e-12 else None,
                 "qₑ (mg/g)":     round(qe, 6),
             })
@@ -333,7 +341,8 @@ def render(isotherms_dir: str) -> None:
         raw_df.groupby(grp_avg, as_index=False)
         .agg(
             Ce_mean=("Cₑ (mg/L)",     "mean"),
-            Ce_std =("Cₑ (mg/L)",     "std"),
+            Ce_std =("Cₑ (mg/L)",     "std"),      # between replicates
+            Ce_std_instr=("Cₑ std instr (mg/L)", "mean"),  # instrument
             qe_mean=("qₑ (mg/g)",     "mean"),
             qe_std =("qₑ (mg/g)",     "std"),
             Reps   =("R",             "count"),
@@ -350,8 +359,14 @@ def render(isotherms_dir: str) -> None:
     with st.expander("📋 Averaged data (mean per Metal × N × Ads × Cads group)", expanded=True):
         col_order_iso = ((["pH"] if multi_ph else []) +
                          ["System", "Solution", "Metal", "N (mg/L)", "AdsCode", "AdsConc (g/L)",
-                          "Reps", "Cₑ (mg/L)", "Ce_std", "%R", "%R std", "qₑ (mg/g)", "qe_std"])
+                          "Reps", "Cₑ (mg/L)", "Ce_std", "Ce_std_instr", "%R", "%R std",
+                          "qₑ (mg/g)", "qe_std"])
         st.dataframe(avg_df.round(5), width='stretch', column_order=col_order_iso)
+        st.caption(
+            "Ce_std and qe_std: standard deviation between replicates (n − 1); "
+            "empty for a single replicate. Ce_std_instr: mean instrument SD of "
+            "the replicate files (repeated XRF readings)."
+        )
 
     group_keys = (
         avg_df[grp_series]
@@ -418,6 +433,24 @@ def render(isotherms_dir: str) -> None:
         Ce_m, qe_m = Ce[mask], qe[mask]
         Ce_m_mg, qe_m_mg = Ce_mg_all[mask], qe_mg_all[mask]
 
+        # Replicates of every fitted point (paired Cₑ, qₑ), for the bootstrap
+        rmask = (
+            (raw_df["System"]        == system_val) &
+            (raw_df["Metal"]         == metal_code) &
+            (raw_df["AdsCode"]       == ads_code)   &
+            (raw_df["AdsConc (g/L)"] == cads_val)
+        )
+        if multi_ph:
+            rmask &= (raw_df["pH"] == ph_val)
+        raw_sub = raw_df[rmask]
+        _N_fit = sub["N (mg/L)"].values[mask]
+        rep_groups = replicate_groups(
+            [raw_sub.loc[raw_sub["N (mg/L)"] == n0, "Cₑ (mg/L)"].values.astype(float)
+             for n0 in _N_fit],
+            [raw_sub.loc[raw_sub["N (mg/L)"] == n0, "qₑ (mg/g)"].values.astype(float)
+             for n0 in _N_fit],
+        )
+
         color = _color(idx)
         ph_prefix = f"pH={ph_val} | " if multi_ph else ""
         sys_tag = f" [{system_val}]" if sol_val != "Mono" else ""
@@ -431,16 +464,26 @@ def render(isotherms_dir: str) -> None:
         # an ill-conditioned series can land on a different local optimum.
         qmax_guess = max(qe_m_mg.max() * 1.2, 1e-6) if len(qe_m_mg) else 25.0
 
-        popt_L_mg, r2_L, mae_L_mg = _fit(
-            langmuir, Ce_m_mg, qe_m_mg,
-            p0=[qmax_guess, 1.0],
-            bounds=([0, 0], [np.inf, np.inf]),
-        )
-        popt_F_mg, r2_F, mae_F_mg = _fit(
-            freundlich, Ce_m_mg, qe_m_mg,
-            p0=[10.0, 2.0],
-            bounds=([0, 1e-6], [np.inf, np.inf]),
-        )
+        fitL = fit_model(langmuir, Ce_m_mg, qe_m_mg, p0=[qmax_guess, 1.0],
+                         bounds=([0, 0], [np.inf, np.inf]))
+        fitF = fit_model(freundlich, Ce_m_mg, qe_m_mg, p0=[10.0, 2.0],
+                         bounds=([0, 1e-6], [np.inf, np.inf]))
+        for _name, _fit_ in (("Langmuir", fitL), ("Freundlich", fitF)):
+            if _fit_ is not None:
+                _b = run_bootstrap(_name, rep_groups, _fit_["popt"],
+                                   f"iso|{label}|{_name}")
+                _fit_["boot"] = None if _b is None else _b["boot"]
+                _fit_["boot_fail"] = 0 if _b is None else _b["n_fail"]
+        popt_L_mg, r2_L, mae_L_mg = ((fitL["popt"], fitL["r2"], fitL["mae"])
+                                     if fitL else (None, None, None))
+        popt_F_mg, r2_F, mae_F_mg = ((fitF["popt"], fitF["r2"], fitF["mae"])
+                                     if fitF else (None, None, None))
+        uncL = display_uncertainty("Langmuir", fitL, sc)
+        uncF = display_uncertainty("Freundlich", fitF, sc)
+
+        def _ci(unc, i):
+            c = unc.get("ci")
+            return None if c is None else (c[0][i], c[1][i])
 
         # q_max scales with the basis; K_L is a reciprocal concentration so it
         # scales inversely.  Freundlich: n is invariant and, from
@@ -513,10 +556,11 @@ def render(isotherms_dir: str) -> None:
                 if popt_L is not None:
                     qmax_f, KL_f = popt_L
                     RL = 1.0 / (1.0 + KL_f * C0_ref)
-                    st.markdown(f"- q_max = **{qmax_f:.5f}** {q_unit}")
-                    st.markdown(f"- K_L   = **{KL_f:.6f}** {kl_unit(series_basis)}")
+                    st.markdown(f"- q_max = {fmt(qmax_f, uncL['se'][0], _ci(uncL, 0), 5, q_unit)}")
+                    st.markdown(f"- K_L   = {fmt(KL_f, uncL['se'][1], _ci(uncL, 1), 6, kl_unit(series_basis))}")
                     st.markdown(f"- R²    = **{r2_L:.5f}**")
                     st.markdown(f"- MAE   = **{mae_L:.5f}** {q_unit}")
+                    st.markdown(f"- {ic_line(fitL)}")
                     st.markdown(f"- **R_L = {RL:.5f}**  (C₀ = {C0_ref:.4g} {c_unit})")
                     if RL > 1:
                         st.error("R_L > 1 → unfavorable adsorption")
@@ -533,11 +577,12 @@ def render(isotherms_dir: str) -> None:
                 if popt_F is not None:
                     KF_f, n_f = popt_F
                     inv_n = 1.0 / n_f
-                    st.markdown(f"- K_F = **{KF_f:.5f}**  {kf_unit(series_basis)}")
-                    st.markdown(f"- n   = **{n_f:.5f}**")
+                    st.markdown(f"- K_F = {fmt(KF_f, uncF['se'][0], _ci(uncF, 0), 5, kf_unit(series_basis))}")
+                    st.markdown(f"- n   = {fmt(n_f, uncF['se'][1], _ci(uncF, 1), 5)}")
                     st.markdown(f"- 1/n = **{inv_n:.5f}**")
                     st.markdown(f"- R²  = **{r2_F:.5f}**")
                     st.markdown(f"- MAE = **{mae_F:.5f}** {q_unit}")
+                    st.markdown(f"- {ic_line(fitF)}")
                     if inv_n < 1:
                         st.success("1/n < 1 → ✅ favorable adsorption")
                     elif abs(inv_n - 1) < 1e-3:
@@ -546,6 +591,19 @@ def render(isotherms_dir: str) -> None:
                         st.error("1/n > 1 → unfavorable adsorption")
                 else:
                     st.warning("Freundlich fit did not converge.")
+            _nrep = [len(g) for g in rep_groups]
+            if max(_nrep, default=0) >= 2:
+                _cfg = settings()
+                st.caption(
+                    "± = standard error from the fit covariance"
+                    + (f"; CI = percentile bootstrap of the replicates "
+                       f"({_cfg['n_boot']} resamples, seed {_cfg['seed']})"
+                       if _cfg.get("bootstrap") else "")
+                    + f". Replicates per point: {min(_nrep)}–{max(_nrep)}."
+                )
+            else:
+                st.caption("± = standard error from the fit covariance. "
+                           "Single replicate per point: no bootstrap interval.")
 
         res = {
             "label":    label,
@@ -561,6 +619,7 @@ def render(isotherms_dir: str) -> None:
             "pH":       ph_val,
             "C0_ref":   C0_ref,
             "C0_ref_mg": C0_ref_mg,
+            "n_reps":   [len(g) for g in rep_groups],
             "basis":    series_basis,
             "q_unit":   q_unit,
             "c_unit":   c_unit,
@@ -575,6 +634,12 @@ def render(isotherms_dir: str) -> None:
                 # and the basis-aware exports
                 "qmax_mg": float(popt_L_mg[0]), "KL_mg": float(popt_L_mg[1]),
                 "mae_mg": mae_L_mg, "C0_ref_mg": C0_ref_mg,
+                # v1.1 — uncertainty and model selection (mass basis)
+                "popt_mg": np.asarray(popt_L_mg, float),
+                "pcov_mg": fitL["pcov"], "se_mg": fitL["se"],
+                "boot_mg": fitL.get("boot"), "boot_fail": fitL.get("boot_fail", 0),
+                "n_pts": fitL["n"], "k": fitL["k"], "AIC": fitL["AIC"],
+                "AICc": fitL["AICc"], "BIC": fitL["BIC"],
             }
         if popt_F is not None:
             KF_f, n_f = popt_F
@@ -582,6 +647,11 @@ def render(isotherms_dir: str) -> None:
                 "KF": KF_f, "n": n_f, "inv_n": 1.0 / n_f,
                 "r2": r2_F, "mae": mae_F,
                 "KF_mg": float(popt_F_mg[0]), "mae_mg": mae_F_mg,
+                "popt_mg": np.asarray(popt_F_mg, float),
+                "pcov_mg": fitF["pcov"], "se_mg": fitF["se"],
+                "boot_mg": fitF.get("boot"), "boot_fail": fitF.get("boot_fail", 0),
+                "n_pts": fitF["n"], "k": fitF["k"], "AIC": fitF["AIC"],
+                "AICc": fitF["AICc"], "BIC": fitF["BIC"],
             }
         all_series_results.append(res)
 
@@ -625,6 +695,23 @@ def render(isotherms_dir: str) -> None:
             key_prefix="iso",
         )
 
+    # ── Ratios between series, with bootstrap propagation (v1.1) ─────────────
+    _ratios = ratio_table(all_series_results, "isotherms", basis,
+                          settings().get("level", 95.0))
+    if not _ratios.empty:
+        st.divider()
+        st.subheader("🔗 Ratios between series — bootstrap propagation")
+        st.caption(
+            "Langmuir q_max and K_L ratios between metals (mono-element "
+            "series, or metals of the same mixture) and between a mixture and "
+            "the mono-element reference of the same metal (R_q, R_K). The "
+            "interval and P(ratio > 1) come from the bootstrap distributions "
+            "of the two series; ratios between different metals depend on the "
+            f"basis selected above ({cap_unit(basis)}), ratios of the same "
+            "metal do not."
+        )
+        st.dataframe(_ratios.round(5), width='stretch', hide_index=True)
+
 
     # ══════════════════════════════════════════════════════════════════════════
     # Extra isotherm models — user-selectable
@@ -656,20 +743,32 @@ def render(isotherms_dir: str) -> None:
         Ce = np.asarray(Ce, float)
         return qmax * (1.0 - np.exp(-KJ * Ce))
 
+    _last_fit = {}          # statistics of the most recent optional fit
+
     def _fit_extra_iso(fn, Ce, qe, p0, bounds):
-        from scipy.optimize import curve_fit
-        from sklearn.metrics import r2_score, mean_absolute_error as _mae
+        """Fit an optional model; SEs and AIC/AICc/BIC go to _last_fit."""
+        _last_fit.clear()
         try:
             trial = np.asarray(fn(Ce, *p0), float)
-            valid = np.isfinite(trial) & np.isfinite(qe)
-            if valid.sum() < 2:
-                return None, float("nan"), float("nan")
-            Ce_v, qe_v = Ce[valid], qe[valid]
-            popt, _ = curve_fit(fn, Ce_v, qe_v, p0=p0, bounds=bounds, maxfev=30_000)
-            pred = fn(Ce_v, *popt)
-            return popt, float(r2_score(qe_v, pred)), float(_mae(qe_v, pred))
         except Exception:
             return None, float("nan"), float("nan")
+        valid = np.isfinite(trial) & np.isfinite(qe)
+        if valid.sum() < 2:
+            return None, float("nan"), float("nan")
+        fit = fit_model(fn, Ce[valid], qe[valid], p0=p0, bounds=bounds,
+                        maxfev=30_000)
+        if fit is None:
+            return None, float("nan"), float("nan")
+        _last_fit.update(fit)
+        return fit["popt"], fit["r2"], fit["mae"]
+
+    _FITTED_ISO_PARAMS = {
+        "Sips (Langmuir-Freundlich)": ("qm", "KS", "ne"),
+        "Tóth":                       ("qm", "KT", "t"),
+        "Halsey":                     ("KH", "nH"),
+        "Harkins-Jura":               ("A", "B"),
+        "Janovics":                   ("qmax", "KJ"),
+    }
 
     _EXTRA_ISO_MODELS = {
         "Sips (Langmuir-Freundlich)": {
@@ -955,6 +1054,28 @@ def render(isotherms_dir: str) -> None:
                             _rec["params"] = _rec["params_mg"] = {}
                             _rec["r2"] = _rec["mae"] = _rec["mae_mg"] = float("nan")
 
+                    # v1.1 — SEs and information criteria of the optional fit
+                    if _rec.get("params_mg"):
+                        _rec["n_pts"] = _last_fit.get("n")
+                        for _key in ("k", "AIC", "AICc", "BIC"):
+                            _rec[_key] = _last_fit.get(_key)
+                        _names = _FITTED_ISO_PARAMS.get(_mn, ())
+                        _se = _last_fit.get("se")
+                        _se_txt = ""
+                        if _se is not None and len(_names) == len(_se):
+                            _rec["se_mg"] = dict(zip(_names, map(float, _se)))
+
+                            def _tr(v, _m=_mn, _nm=_names, _f=_sc):
+                                d, _ = scale_isotherm_params(_m, dict(zip(_nm, v)), _f)
+                                return [d[k] for k in _nm]
+                            _se_disp = transform_se(
+                                _tr, [_rec["params_mg"][k] for k in _names],
+                                _last_fit["pcov"])
+                            _rec["se"] = dict(zip(_names, map(float, _se_disp)))
+                            _se_txt = "SE: " + " | ".join(
+                                f"{k} ± {v:.4g}" for k, v in _rec["se"].items()) + " — "
+                        st.caption(_se_txt + ic_line(_last_fit).replace("**", ""))
+
                     extra_iso_results.append(_rec)
 
                 _fig_ex.update_layout(
@@ -964,6 +1085,24 @@ def render(isotherms_dir: str) -> None:
                                 font=dict(size=11)),
                 )
                 st.plotly_chart(_fig_ex, width='stretch')
+
+    # ── Model selection — AIC / AICc / BIC (v1.1) ──────────────────────────────
+    model_sel = model_selection_table(all_series_results, extra_iso_results,
+                                      "isotherms")
+    if not model_sel.empty:
+        st.divider()
+        st.subheader("📐 Model selection — AICc and BIC")
+        st.caption(
+            "R² and MAE never penalise extra parameters. AICc (small-sample "
+            "Akaike criterion) and BIC do: the lowest value identifies the "
+            "preferred model, Δ < 2 means no meaningful difference, Δ > 10 "
+            "essentially no support. w is the Akaike weight. Criteria are "
+            "computed from the mass-basis fit with K = parameters + 1 (error "
+            "variance); differences between models are basis-invariant. Models "
+            "fitted to a subset of the points (e.g. Halsey) are not ranked. "
+            "Optional models are included once selected above."
+        )
+        st.dataframe(model_sel.round(4), width='stretch', hide_index=True)
 
     # ── Persist for Download tab ───────────────────────────────────────────────
     iso_lin_L_rows, iso_lin_F_rows = [], []
@@ -980,7 +1119,8 @@ def render(isotherms_dir: str) -> None:
 
     _csv_iso_cols = ((["pH"] if multi_ph else []) +
                      ["System", "Solution", "Metal", "AdsCode", "AdsConc (g/L)", "N (mg/L)",
-                      "Reps", "Cₑ (mg/L)", "Ce_std", "%R", "%R std", "qₑ (mg/g)", "qe_std"])
+                      "Reps", "Cₑ (mg/L)", "Ce_std", "Ce_std_instr", "%R", "%R std",
+                      "qₑ (mg/g)", "qe_std"])
     st.session_state["iso_results"] = {
         "files":         [e["name"] for e in iso_entries] +
                          [e["name"] for e in iso_m2_entries],
@@ -994,4 +1134,6 @@ def render(isotherms_dir: str) -> None:
         "csv_lin_lang":  pd.DataFrame(iso_lin_L_rows),
         "csv_lin_freun": pd.DataFrame(iso_lin_F_rows),
         "extra_models":  extra_iso_results,
+        "model_selection": model_sel,
+        "unc_settings":  dict(settings()),
     }
